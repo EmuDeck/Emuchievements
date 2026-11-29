@@ -1,8 +1,11 @@
+import hashlib
 import json
 import logging
 import math
 import os
 import subprocess
+import zipfile
+from typing import List, Optional
 import decky_plugin
 
 logging.basicConfig(
@@ -13,6 +16,150 @@ logging.basicConfig(
 )
 logger = logging.getLogger()
 logger.setLevel(logging.DEBUG)  # can be changed to logging.DEBUG for debugging issues
+
+ARCHIVE_EXTENSIONS = {".zip", ".7z"}
+
+# Known console/computer ROM folder names (never hashed as arcade even if zipped).
+CONSOLE_FOLDERS = {
+	# Nintendo
+	"nes", "famicom", "fds", "snes", "sfc", "superfamicom", "snesna", "snesmsu1",
+	"satellaview", "sufami", "gb", "gameboy", "gbc", "gbcolor", "gba", "sgb",
+	"n64", "n64dd", "nds", "dsi", "3ds", "n3ds", "virtualboy", "vb",
+	"pokemini", "pokemonmini", "gc", "gamecube", "wii", "wiiu", "switch",
+	# Sega
+	"mastersystem", "sms", "megadrive", "megadriv", "genesis", "megadrivejp",
+	"gamegear", "gg", "sg1000", "sg-1000", "sega32x", "32x", "segacd", "megacd",
+	"saturn", "dreamcast", "dc",
+	# Sony
+	"psx", "ps1", "playstation", "ps2", "playstation2", "psp", "psvita", "vita",
+	# NEC / Hudson
+	"pcengine", "pce", "tg16", "turbografx16", "pcenginecd", "pcecd", "tg-cd",
+	"supergrafx", "sgx", "pcfx",
+	# Atari
+	"atari2600", "a2600", "atari5200", "a5200", "atari7800", "a7800",
+	"atarijaguar", "jaguar", "atarijaguarcd", "jaguarcd", "atarilynx", "lynx",
+	"atarist", "atari800", "atarixe",
+	# SNK (non-arcade; neogeo AES/MVS is arcade on RetroAchievements)
+	"ngp", "ngpc", "neogeopocket", "neogeopocketcolor", "neogeocd", "neocd",
+	# Bandai
+	"wonderswan", "ws", "wonderswancolor", "wsc",
+	# Other consoles & home computers
+	"3do", "coleco", "colecovision", "intellivision", "intv", "vectrex",
+	"odyssey2", "videopac", "channelf", "chf", "arcadia", "supervision",
+	"megaduck", "arduboy", "wasm4", "tic80", "uzebox", "msx", "msx1", "msx2",
+	"c64", "commodore64", "amiga", "amstradcpc", "cpc", "apple2", "appleii",
+	"zxspectrum", "spectrum", "pc88", "pc8800", "pc98", "x1", "sharpx1",
+	"x68000", "dos", "msdos", "dosbox", "scummvm", "oric", "thomson", "to8",
+	"scv", "ti83", "cdi", "philipscdi", "amigacd32", "cd32",
+}
+
+# Unambiguous console ROM extensions for archive TOC verification.
+# Intentionally excludes .bin and .rom since those can appear inside arcade ROMsets.
+CONSOLE_ROM_EXTENSIONS = {
+	# Nintendo
+	".nes", ".fds", ".unif", ".unf", ".sfc", ".smc", ".swc", ".fig", ".bs",
+	".gb", ".gbc", ".dmg", ".gba", ".n64", ".z64", ".v64", ".ndd", ".nds",
+	".dsi", ".vb", ".min", ".3ds", ".3dsx", ".cia", ".cci", ".cxi",
+	".gcm", ".gcz", ".rvz", ".wbfs", ".wia", ".wad",
+	# Sega
+	".md", ".gen", ".smd", ".sms", ".gg", ".sg", ".32x", ".gdi", ".cdi",
+	# NEC / Hudson
+	".pce", ".sgx",
+	# Atari
+	".a26", ".a52", ".a78", ".lnx", ".jag",
+	# SNK handheld
+	".ngp", ".ngc",
+	# Bandai
+	".ws", ".wsc",
+	# Other consoles, discs & home computers
+	".col", ".int", ".vec", ".sv", ".chf", ".pbp", ".cso", ".ciso",
+	".iso", ".cue", ".chd", ".m3u", ".d64", ".dsk", ".tap", ".tzx",
+	".pzx", ".scl", ".trd", ".cas", ".mx1", ".mx2", ".woz", ".nib",
+	".d88", ".arduboy", ".tic", ".wasm", ".uze", ".83p", ".83g", ".dosz",
+}
+
+DISC_DESCRIPTOR_EXTENSIONS = {".cue", ".gdi", ".m3u"}
+
+ARCHIVE_SIDECAR_EXTENSIONS = {
+	".txt", ".nfo", ".diz", ".url", ".pdf",
+	".jpg", ".jpeg", ".png", ".bmp", ".gif",
+	".srm", ".sav", ".ips", ".bps", ".ups",
+}
+
+
+def _is_console_folder_path(path: str) -> bool:
+	normalized = path.replace("\\", "/").rstrip("/")
+	parts = [p for p in normalized.split("/") if p]
+	if len(parts) < 2:
+		return False
+
+	candidates = [parts[-2].lower()]
+
+	# Also check the system folder directly under a "roms" directory (e.g. roms/nes/USA/game.zip)
+	parent_parts = [p.lower() for p in parts[:-1]]
+	for idx in range(len(parent_parts) - 1, -1, -1):
+		if parent_parts[idx] == "roms" and idx + 1 < len(parent_parts):
+			candidates.append(parent_parts[idx + 1])
+			break
+
+	return any(folder in CONSOLE_FOLDERS for folder in candidates)
+
+
+def _compute_arcade_hash(path: str) -> str:
+	normalized = path.replace("\\", "/").rstrip("/")
+	filename = normalized.rsplit("/", 1)[-1]
+	stem, ext = os.path.splitext(filename)
+	if ext.lower() not in ARCHIVE_EXTENSIONS or not stem:
+		return ""
+	if _is_console_folder_path(path):
+		return ""
+	return hashlib.md5(stem.encode("utf-8")).hexdigest()
+
+
+def _entries_look_like_console_rom(entries: List[str]) -> bool:
+	if not entries:
+		return False
+
+	exts = [os.path.splitext(e.replace("\\", "/").rsplit("/", 1)[-1])[1].lower() for e in entries]
+
+	if any(ext in DISC_DESCRIPTOR_EXTENSIONS for ext in exts):
+		return True
+
+	non_sidecar_exts = [ext for ext in exts if ext not in ARCHIVE_SIDECAR_EXTENSIONS]
+	relevant_exts = non_sidecar_exts if non_sidecar_exts else exts
+
+	return len(relevant_exts) == 1 and relevant_exts[0] in CONSOLE_ROM_EXTENSIONS
+
+
+def _list_archive_entries(path: str, hash_bin: str) -> Optional[List[str]]:
+	ext = os.path.splitext(path)[1].lower()
+	if ext == ".zip":
+		try:
+			with zipfile.ZipFile(path, "r") as zf:
+				return [
+					info.filename
+					for info in zf.infolist()
+					if not info.is_dir() and not info.filename.endswith(("/", "\\"))
+				]
+		except Exception as e:
+			logger.warning(f"Could not inspect zip TOC for {path}: {e}")
+			return None
+	elif ext == ".7z":
+		try:
+			clean_env = os.environ.copy()
+			clean_env["LD_LIBRARY_PATH"] = ""
+			result = subprocess.run(
+				[hash_bin, "--list", path],
+				env=clean_env,
+				capture_output=True,
+				text=True,
+				check=True
+			)
+			return [line for line in result.stdout.splitlines() if line]
+		except Exception as e:
+			logger.warning(f"Could not inspect 7z TOC for {path}: {e}")
+			return None
+	return None
 
 
 class Plugin:
@@ -72,16 +219,13 @@ class Plugin:
 
 			cmd = [hash_bin, path]
 
-			# Run the command and capture its output
 			result = subprocess.run(
 				cmd,
 				env=clean_env,
 				capture_output=True,
-				text=True,  # This decodes stdout and stderr as strings
-				check=True  # This raises an exception if the command fails
+				text=True,
+				check=True
 			)
-
-			# Return the stripped output
 			hash_result = result.stdout.strip()
 			logger.debug(f"Hash result for {path}: {hash_result}")
 			return hash_result
@@ -91,7 +235,29 @@ class Plugin:
 			logger.error(f"Error hashing ROM {path}: {e}")
 			raise
 
+	async def hash_arcade(self, path: str) -> str:
+		arcade_hash = _compute_arcade_hash(path)
+		logger.debug(f"Arcade filename hash for {path}: {arcade_hash}")
+		return arcade_hash
+
+	async def is_console_archive(self, path: str) -> bool:
+		hash_bin = os.path.join(decky_plugin.DECKY_PLUGIN_DIR, "backend", "hash")
+		entries = _list_archive_entries(path, hash_bin)
+		if entries is None:
+			return False
+		is_console = _entries_look_like_console_rom(entries)
+		logger.debug(f"Archive TOC check for {path}: {len(entries)} entries, is_console={is_console}")
+		return is_console
+
 	
+	async def log_frontend(self, level: str, message: str) -> None:
+		if level == "error":
+			logger.error(f"[frontend] {message}")
+		elif level == "warn":
+			logger.warning(f"[frontend] {message}")
+		else:
+			logger.info(f"[frontend] {message}")
+
 	async def reset(self) -> None:
 		Plugin.length = 0
 		Plugin.buffer = ""
