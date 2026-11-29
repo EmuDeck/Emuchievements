@@ -129,6 +129,21 @@ std::string hash(const std::filesystem::path &path)
 
 int main(int argc, char **argv)
 {
+	if (argc == 3 && std::string(argv[1]) == "--list")
+	{
+		bool ok = false;
+		auto entries = util::list_entries(argv[2], ok);
+		if (!ok)
+		{
+			return 1;
+		}
+		for (const auto &entry : entries)
+		{
+			std::cout << entry << '\n';
+		}
+		return 0;
+	}
+
 	if (argc != 2)
 	{
 		return 1;

@@ -27,6 +27,46 @@ import { GameInfoAndUserProgress as Game, GetGameInfoAndUserProgressResponse as 
 const romRegex =
 	'(\\/([^/"])+)+(?!\\.AppImage)(\\.zip|\\.7z|\\.iso|\\.bin|\\.chd|\\.cue|\\.img|\\.a26|\\.lnx|\\.ngp|\\.ngc|\\.elf|\\.n64|\\.ndd|\\.u1|\\.v64|\\.z64|\\.nds|\\.dmg|\\.gbc|\\.gba|\\.gb|\\.ciso|\\.cso|\\.rom|\\.nes|\\.fds|\\.unif|\\.unf|\\.32x|\\.cdi|\\.gdi|\\.m3u|\\.gg|\\.gen|\\.smd|\\.sms|\\.ecm|\\.mds|\\.pbp|\\.dump|\\.gz|\\.mdf|\\.mrg|\\.prx|\\.bs|\\.fig|\\.sfc|\\.smc|\\.swx|\\.pc2|\\.wsc|\\.ws|\\.md|\\.gcm|\\.gcz|\\.rvz|\\.wad|\\.wia|\\.wbfs)';
 
+const ARCHIVE_ROM_REGEX = /\.(zip|7z)$/i;
+
+const NON_ARCADE_LIBRETRO_CORES = new Set([
+	"fceumm", "nestopia", "mesen", "quicknes",
+	"snes9x", "snes9x2002", "snes9x2005", "snes9x2010", "bsnes", "bsnes_hd_beta",
+	"bsnes_mercury_accuracy", "bsnes_mercury_balanced", "bsnes_mercury_performance", "mesen-s",
+	"gambatte", "sameboy", "mgba", "vba_next", "vbam", "gpsp", "gearboy", "tgbdual",
+	"mupen64plus_next", "parallel_n64",
+	"melonds", "melondsds", "desmume", "desmume2015",
+	"citra", "azahar", "dolphin",
+	"genesis_plus_gx", "genesis_plus_gx_wide", "picodrive", "blastem", "gearsystem", "smsplus",
+	"kronos", "yabause", "yabasanshiro", "beetle_saturn", "mednafen_saturn",
+	"beetle_psx", "beetle_psx_hw", "mednafen_psx", "mednafen_psx_hw", "swanstation", "pcsx_rearmed",
+	"pcsx2", "lrps2", "ppsspp",
+	"beetle_pce", "beetle_pce_fast", "mednafen_pce", "mednafen_pce_fast",
+	"beetle_supergrafx", "mednafen_supergrafx", "beetle_pcfx", "mednafen_pcfx",
+	"stella", "stella2014", "atari800", "prosystem", "virtualjaguar", "handy", "beetle_lynx", "mednafen_lynx",
+	"beetle_ngp", "mednafen_ngp", "race", "neocd",
+	"beetle_wswan", "mednafen_wswan", "beetle_vb", "mednafen_vb",
+	"opera", "bluemsx", "fmsx", "vice_x64", "vice_x64sc", "puae", "cap32", "fuse",
+	"gearcoleco", "freeintv", "vecx", "o2em", "freechaf", "potator", "pokemini",
+	"arduous", "wasm4", "tic80", "uzem", "dosbox_pure",
+]);
+
+export function shouldTryArcadeHash(rom: string, launchCommand: string): boolean
+{
+	if (!ARCHIVE_ROM_REGEX.test(rom))
+	{
+		return false;
+	}
+
+	const coreMatch = launchCommand.match(/([a-z0-9_-]+)_libretro/i);
+	if (coreMatch && NON_ARCADE_LIBRETRO_CORES.has(coreMatch[1].toLowerCase()))
+	{
+		return false;
+	}
+
+	return true;
+}
+
 export interface Manager
 {
 	state: EmuchievementsState;
@@ -340,8 +380,30 @@ export class AchievementManager implements Manager
 
 					await this.saveCache();
 				} else {
-					const md5 = await call<[string], string>("hash", rom);
-					this.logger.debug(`${app_id} md5: `, md5);
+					let md5 = "";
+					let gameId: number | undefined = undefined;
+
+					if (shouldTryArcadeHash(rom, launchCommand)) {
+						const arcadeMd5 = await call<[string], string>("hash_arcade", rom);
+						this.logger.debug(`${app_id} arcade md5: `, arcadeMd5);
+						if (arcadeMd5 && this.hashes[arcadeMd5]) {
+							const isConsoleArchive = await call<[string], boolean>("is_console_archive", rom);
+							this.logger.debug(`${app_id} is_console_archive: `, isConsoleArchive);
+							if (!isConsoleArchive) {
+								md5 = arcadeMd5;
+								gameId = this.hashes[arcadeMd5];
+							}
+						}
+					}
+
+					if (!gameId) {
+						md5 = await call<[string], string>("hash", rom);
+						this.logger.debug(`${app_id} md5: `, md5);
+						if (md5) {
+							gameId = this.hashes[md5];
+						}
+					}
+
 					if (md5 === "")
 					{
 						this.ids[app_id] = null;
@@ -349,7 +411,6 @@ export class AchievementManager implements Manager
 						return undefined;
 					} else
 					{
-						const gameId = this.hashes[md5];
 						this.ids[app_id] = gameId ?? null;
 						hash = md5;
 						if (gameId) {
