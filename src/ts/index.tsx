@@ -335,6 +335,10 @@ export default definePlugin(function ()
 						const querySteamId = subKey === "user_achievements" && typeof key[3] === "string" && key[3] !== "" && key[3] !== "0"
 							? key[3]
 							: undefined;
+						if (subKey === "user_achievements" && !querySteamId)
+						{
+							return;
+						}
 						if (querySteamId)
 						{
 							lastKnownSteamId = querySteamId;
@@ -470,25 +474,40 @@ export default definePlugin(function ()
 		if (appData?.details?.achievements && !appData.bLoadingAchievments && (fetched || appData.details.achievements.nTotal === 0))
 		{
 			appData.bLoadingAchievments = true;
-			const achievements = fetched ?? state.managers.achievementManager.fetchAchievements(appid);
-			const steamAchievements = buildSteamAppAchievements(achievements);
-			if (steamAchievements)
+			try
 			{
-				runInAction(() =>
+				const achievements = fetched ?? state.managers.achievementManager.fetchAchievements(appid);
+				const steamAchievements = buildSteamAppAchievements(achievements);
+				if (steamAchievements)
 				{
-					const updatedDetails = Object.assign({}, appData.details, {
-						achievements: steamAchievements,
-					});
-					appData.details = updatedDetails;
-					appData.listeners?.forEach?.((listener: any) =>
+					const existing = appData.details.achievements;
+					if (
+						existing.nTotal === steamAchievements.nTotal &&
+						existing.nAchieved === steamAchievements.nAchieved &&
+						(existing.vecHighlight?.length ?? 0) === steamAchievements.vecHighlight.length &&
+						(existing.vecUnachieved?.length ?? 0) === steamAchievements.vecUnachieved.length
+					)
 					{
-						try { listener(updatedDetails); } catch (_) {}
+						return;
+					}
+					runInAction(() =>
+					{
+						const updatedDetails = Object.assign({}, appData.details, {
+							achievements: steamAchievements,
+						});
+						appData.details = updatedDetails;
+						appData.listeners?.forEach?.((listener: any) =>
+						{
+							try { listener(updatedDetails); } catch (_) {}
+						});
+						logger.debug("achievementsCachedData", steamAchievements);
+						try { appDetailsCache?.SetCachedDataForApp?.(appid, "achievements", 2, steamAchievements); } catch (_) {}
 					});
-					logger.debug("achievementsCachedData", steamAchievements);
-					try { appDetailsCache?.SetCachedDataForApp?.(appid, "achievements", 2, steamAchievements); } catch (_) {}
-				});
+				}
+			} finally
+			{
+				appData.bLoadingAchievments = false;
 			}
-			appData.bLoadingAchievments = false;
 		}
 	}
 
@@ -515,7 +534,7 @@ export default definePlugin(function ()
 						const steamAchievements = cached ? buildSteamAppAchievements(cached) : undefined;
 						if (steamAchievements)
 						{
-							details.achievements = steamAchievements;
+							args[0] = Object.assign({}, details, { achievements: steamAchievements });
 						}
 					}
 				}
@@ -611,11 +630,6 @@ export default definePlugin(function ()
 					if (state.settings.general.game_page)
 					{
 						ret.add("achievements");
-						const cached = state.managers.achievementManager.getCachedAchievements(overview.appid);
-						if (cached)
-						{
-							syncAchievementsToSteam(overview.appid, cached);
-						}
 					} else
 					{
 						ret.delete("achievements");

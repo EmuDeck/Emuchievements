@@ -1,6 +1,6 @@
 {
 	"name": "emuchievements",
-	"version": "2.0.10",
+	"version": "2.0.11",
 	"description": "Plugin for viewing RetroAchievements progress. Part of the EmuDeck Project",
 	"scripts": {
 		"build": "shx rm -rf dist && rollup -c",
