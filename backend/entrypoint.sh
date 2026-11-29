@@ -6,7 +6,7 @@ echo "Container's IP address: $(awk 'END{print $1}' /etc/hosts)"
 cd /backend
 
 mkdir -p build && cd build
-cmake ..
+cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ..
 make
 cp hash ../out/hash
 cd .. && rm -rf build
