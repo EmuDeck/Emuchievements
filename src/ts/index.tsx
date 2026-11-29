@@ -174,6 +174,7 @@ export default definePlugin(function ()
 	let queryCacheUnsubscribers: Array<() => void> = [];
 	const syncingQueryApps = new Set<number>();
 	const pendingQuerySyncApps = new Set<number>();
+	const pendingDetailsSyncApps = new Set<number>();
 	let lastKnownSteamId = "";
 
 	function getQueryClients(): QueryClientLike[]
@@ -440,6 +441,29 @@ export default definePlugin(function ()
 		}
 	});
 
+	function buildSteamAppAchievements(achievements: FetchedAchievements)
+	{
+		if (!achievements.user?.data)
+		{
+			return undefined;
+		}
+		const nAchieved = Object.keys(achievements.user.data.achieved).length;
+		const nTotal = nAchieved + Object.keys(achievements.user.data.unachieved).length;
+		if (nTotal === 0)
+		{
+			return undefined;
+		}
+		const vecHighlight: SteamAppAchievement[] = Object.values(achievements.user.data.achieved);
+		const vecUnachieved: SteamAppAchievement[] = Object.values(achievements.user.data.unachieved);
+		return {
+			nAchieved,
+			nTotal,
+			vecAchievedHidden: [],
+			vecHighlight,
+			vecUnachieved
+		};
+	}
+
 	function setAchievements(appid: number, fetched?: FetchedAchievements)
 	{
 		let appData = appDetailsStore?.GetAppData?.(appid);
@@ -447,36 +471,94 @@ export default definePlugin(function ()
 		{
 			appData.bLoadingAchievments = true;
 			const achievements = fetched ?? state.managers.achievementManager.fetchAchievements(appid);
-			if (achievements.user.data)
+			const steamAchievements = buildSteamAppAchievements(achievements);
+			if (steamAchievements)
 			{
-				const nAchieved = Object.keys(achievements.user.data.achieved).length;
-				const nTotal = Object.keys(achievements.user.data.achieved).length + Object.keys(achievements.user.data.unachieved).length;
-				const vecHighlight: SteamAppAchievement[] = [];
-				Object.entries(achievements.user.data.achieved).forEach(([, value]) =>
-				{
-					vecHighlight.push(value);
-				});
-				const vecUnachieved: SteamAppAchievement[] = [];
-				Object.entries(achievements.user.data.unachieved).forEach(([, value]) =>
-				{
-					vecUnachieved.push(value);
-				});
 				runInAction(() =>
 				{
-					appData.details.achievements = {
-						nAchieved,
-						nTotal,
-						vecAchievedHidden: [],
-						vecHighlight,
-						vecUnachieved
-					};
-					logger.debug("achievementsCachedData", appData.details.achievements);
-					try { appDetailsCache?.SetCachedDataForApp?.(appid, "achievements", 2, appData.details.achievements); } catch (_) {}
+					const updatedDetails = Object.assign({}, appData.details, {
+						achievements: steamAchievements,
+					});
+					appData.details = updatedDetails;
+					appData.listeners?.forEach?.((listener: any) =>
+					{
+						try { listener(updatedDetails); } catch (_) {}
+					});
+					logger.debug("achievementsCachedData", steamAchievements);
+					try { appDetailsCache?.SetCachedDataForApp?.(appid, "achievements", 2, steamAchievements); } catch (_) {}
 				});
 			}
 			appData.bLoadingAchievments = false;
 		}
 	}
+
+	mountManager.addPatchMount({
+		patch(): Patch
+		{
+			if (typeof (appDetailsStore as any)?.AppDetailsChanged !== "function")
+			{
+				return { unpatch() {} } as Patch;
+			}
+			return beforePatch(
+				appDetailsStore as any,
+				"AppDetailsChanged",
+				args =>
+				{
+					const details = args[0];
+					if (
+						details &&
+						details.achievements?.nTotal === 0 &&
+						appStore?.GetAppOverviewByAppID?.(details.unAppID)?.app_type === 1073741824
+					)
+					{
+						const cached = state.managers.achievementManager.getCachedAchievements(details.unAppID);
+						const steamAchievements = cached ? buildSteamAppAchievements(cached) : undefined;
+						if (steamAchievements)
+						{
+							details.achievements = steamAchievements;
+						}
+					}
+				}
+			);
+		}
+	});
+
+	mountManager.addPatchMount({
+		patch(): Patch
+		{
+			if (typeof appDetailsStore?.GetAppDetails !== "function")
+			{
+				return { unpatch() {} } as Patch;
+			}
+			return afterPatch(
+				appDetailsStore,
+				"GetAppDetails",
+				(args, ret) =>
+				{
+					const appid: number = args[0];
+					if (
+						ret &&
+						ret.achievements?.nTotal === 0 &&
+						!pendingDetailsSyncApps.has(appid) &&
+						appStore?.GetAppOverviewByAppID?.(appid)?.app_type === 1073741824
+					)
+					{
+						const cached = state.managers.achievementManager.getCachedAchievements(appid);
+						if (cached)
+						{
+							pendingDetailsSyncApps.add(appid);
+							queueMicrotask(() =>
+							{
+								pendingDetailsSyncApps.delete(appid);
+								setAchievements(appid, cached);
+							});
+						}
+					}
+					return ret;
+				}
+			);
+		}
+	});
 
 	mountManager.addPatchMount({
 		patch(): Patch
@@ -495,14 +577,19 @@ export default definePlugin(function ()
 	mountManager.addPatchMount({
 		patch(): Patch
 		{
+			if (typeof (Router as any)?.BIsStreamingRemotePlayTogetherGame !== "function")
+			{
+				return { unpatch() {} } as Patch;
+			}
 			return beforePatch(
 				Router,
 				"BIsStreamingRemotePlayTogetherGame",
 				_ =>
 				{
-					if (state.managers.achievementManager.isReady((Router.MainRunningApp as SteamAppOverview | undefined)?.appid ?? 0))
+					const runningAppId = (Router.MainRunningApp as SteamAppOverview | undefined)?.appid ?? 0;
+					if (runningAppId && state.managers.achievementManager.isReady(runningAppId))
 					{
-						setAchievements((Router.MainRunningApp as SteamAppOverview | undefined)?.appid ?? 0);
+						setAchievements(runningAppId);
 					}
 				}
 			);
@@ -551,7 +638,17 @@ export default definePlugin(function ()
 				logger.debug("lifetime", update);
 				if ((appStore.GetAppOverviewByAppID(update.unAppID) as SteamAppOverview | undefined)?.app_type == 1073741824)
 				{
-					if (!update.bRunning)
+					if (update.bRunning)
+					{
+						const cached = state.managers.achievementManager.getCachedAchievements(update.unAppID);
+						if (cached)
+						{
+							syncAchievementsToSteam(update.unAppID, cached);
+						} else
+						{
+							state.managers.achievementManager.fetchAchievements(update.unAppID);
+						}
+					} else
 					{
 						state.managers.achievementManager.clearRuntimeCacheForAppId(update.unAppID);
 						state.managers.achievementManager.fetchAchievements(update.unAppID);
