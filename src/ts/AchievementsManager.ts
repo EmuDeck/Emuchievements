@@ -12,7 +12,6 @@ import
 } from "./steam-utils";
 import { AllAchievements, GlobalAchievements } from "./SteamTypes";
 import { Promise } from "bluebird";
-import { runInAction } from "mobx";
 import { format, getTranslateFunc } from "./useTranslations";
 import throttledQueue from "throttled-queue";
 import { CacheData, CustomIdsOverrides } from "./settings";
@@ -262,6 +261,20 @@ export class AchievementManager implements Manager
 	private loading: Record<number, boolean> = { 0: false };
 
 	private logger: Logger = new Logger("AchievementManager");
+
+	public onAchievementsUpdated?: (appId: number, fetched: FetchedAchievements) => void;
+
+	public getCachedAchievements(appId: number): FetchedAchievements | undefined
+	{
+		const user = this.userAchievements[appId];
+		const global = this.globalAchievements[appId];
+		const retro = this.achievements[appId];
+		if (user?.data && global?.data && retro)
+		{
+			return { user, global, retro };
+		}
+		return undefined;
+	}
 
 	public clearRuntimeCache()
 	{
@@ -546,7 +559,7 @@ export class AchievementManager implements Manager
 	fetchAchievements(app_id: number): FetchedAchievements
 	{
 		const loading = this.loading[app_id] ?? this.loading[0];
-		const user = this.userAchievements[app_id] ?? this.achievements[0];
+		const user = this.userAchievements[app_id] ?? this.userAchievements[0];
 		const global = this.globalAchievements[app_id] ?? this.globalAchievements[0];
 		const retro = this.achievements[app_id];
 		if (loading)
@@ -582,7 +595,14 @@ export class AchievementManager implements Manager
 				this.userAchievements[app_id] = result.user;
 				this.globalAchievements[app_id] = result.global;
 				this.loading[app_id] = false;
-				try { appDetailsStore.GetAchievements(app_id); } catch (_) {}
+				if (result?.retro && result.user?.data)
+				{
+					try { this.onAchievementsUpdated?.(app_id, result); } catch (_) {}
+					if (appDetailsStore?.GetAppData?.(app_id)?.details?.achievements)
+					{
+						try { appDetailsStore.GetAchievements(app_id); } catch (_) {}
+					}
+				}
 				this._state.notifyUpdate();
 			});
 
@@ -621,7 +641,7 @@ export class AchievementManager implements Manager
 	async fetchAchievementsAsync(app_id: number): Promise<FetchedAchievements | undefined>
 	{
 		const loading = this.loading[app_id] ?? this.loading[0];
-		const user = this.userAchievements[app_id] ?? this.achievements[0];
+		const user = this.userAchievements[app_id] ?? this.userAchievements[0];
 		const global = this.globalAchievements[app_id] ?? this.globalAchievements[0];
 		const retro = this.achievements[app_id];
 
@@ -658,6 +678,15 @@ export class AchievementManager implements Manager
 				this.userAchievements[app_id] = result.user;
 				this.globalAchievements[app_id] = result.global;
 				this.loading[app_id] = false;
+
+				if (result?.retro && result.user?.data)
+				{
+					try { this.onAchievementsUpdated?.(app_id, result); } catch (_) {}
+					if (appDetailsStore?.GetAppData?.(app_id)?.details?.achievements)
+					{
+						try { appDetailsStore.GetAchievements(app_id); } catch (_) {}
+					}
+				}
 
 				return result;
 
@@ -821,30 +850,27 @@ export class AchievementManager implements Manager
 							Object.keys(ret.achieved).length + Object.keys(ret.unachieved).length;
 						const nAchieved = Object.keys(ret.achieved).length;
 						const nTotal = Object.keys(ret.achieved).length + Object.keys(ret.unachieved).length;
-						runInAction(() =>
-						{
-							appAchievementProgressCache.m_achievementProgress.mapCache.set(app_id, {
+						appAchievementProgressCache.m_achievementProgress.mapCache.set(app_id, {
+							all_unlocked: nAchieved === nTotal,
+							appid: app_id,
+							cache_time: new Date().getTime(),
+							percentage: (nAchieved / nTotal) * 100,
+							total: nTotal,
+							unlocked: nAchieved,
+						});
+						appAchievementProgressCache.SaveCacheFile();
+						this.logger.debug(
+							`achievementsCache: `,
+							{
 								all_unlocked: nAchieved === nTotal,
 								appid: app_id,
 								cache_time: new Date().getTime(),
 								percentage: (nAchieved / nTotal) * 100,
 								total: nTotal,
 								unlocked: nAchieved,
-							});
-							appAchievementProgressCache.SaveCacheFile();
-							this.logger.debug(
-								`achievementsCache: `,
-								{
-									all_unlocked: nAchieved === nTotal,
-									appid: app_id,
-									cache_time: new Date().getTime(),
-									percentage: (nAchieved / nTotal) * 100,
-									total: nTotal,
-									unlocked: nAchieved,
-								},
-								appAchievementProgressCache.m_achievementProgress.mapCache.get(app_id)
-							);
-						});
+							},
+							appAchievementProgressCache.m_achievementProgress.mapCache.get(app_id)
+						);
 					}
 				}
 			}
