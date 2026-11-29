@@ -26,7 +26,6 @@ import
 import { checkOnlineStatus, waitForOnline } from "./steam-utils";
 import { EventBus, MountManager } from "./System";
 import { patchAppPage } from "./RoutePatches";
-import { runInAction } from "mobx";
 import { getTranslateFunc } from "./useTranslations";
 import { GameListComponent } from "./components/gameListComponent";
 import { FetchedAchievements, StoreCategory } from "./AchievementsManager";
@@ -174,7 +173,8 @@ export default definePlugin(function ()
 	let queryCacheUnsubscribers: Array<() => void> = [];
 	const syncingQueryApps = new Set<number>();
 	const pendingQuerySyncApps = new Set<number>();
-	const pendingDetailsSyncApps = new Set<number>();
+	const runningAppDetailsHandles = new Map<number, Hook>();
+	const sectionsMemo = new WeakMap<object, { source: Set<string>; result: Set<string>; gamePage: boolean; }>();
 	let lastKnownSteamId = "";
 
 	function getQueryClients(): QueryClientLike[]
@@ -264,11 +264,8 @@ export default definePlugin(function ()
 		{
 			try
 			{
-				runInAction(() =>
-				{
-					Achievements.m_mapMyAchievements.set(appid, data.user);
-					Achievements.m_mapGlobalAchievements.set(appid, data.global);
-				});
+				Achievements.m_mapMyAchievements.set(appid, data.user);
+				Achievements.m_mapGlobalAchievements.set(appid, data.global);
 			} catch (e)
 			{
 				logger.error("Failed updating legacy Achievements store", e);
@@ -407,11 +404,8 @@ export default definePlugin(function ()
 						const data = state.managers.achievementManager.fetchAchievements(appid);
 						if (!data.user.loading && data.user.data)
 						{
-							runInAction(() =>
-							{
-								Achievements.m_mapGlobalAchievements.set(appid, data.global);
-								Achievements.m_mapMyAchievements.set(appid, data.user);
-							});
+							Achievements.m_mapGlobalAchievements.set(appid, data.global);
+							Achievements.m_mapMyAchievements.set(appid, data.user);
 						}
 						return;
 					}
@@ -490,19 +484,9 @@ export default definePlugin(function ()
 					{
 						return;
 					}
-					runInAction(() =>
-					{
-						const updatedDetails = Object.assign({}, appData.details, {
-							achievements: steamAchievements,
-						});
-						appData.details = updatedDetails;
-						appData.listeners?.forEach?.((listener: any) =>
-						{
-							try { listener(updatedDetails); } catch (_) {}
-						});
-						logger.debug("achievementsCachedData", steamAchievements);
-						try { appDetailsCache?.SetCachedDataForApp?.(appid, "achievements", 2, steamAchievements); } catch (_) {}
-					});
+					appData.details.achievements = steamAchievements;
+					logger.debug("achievementsCachedData", steamAchievements);
+					try { appDetailsCache?.SetCachedDataForApp?.(appid, "achievements", 2, steamAchievements); } catch (_) {}
 				}
 			} finally
 			{
@@ -511,73 +495,46 @@ export default definePlugin(function ()
 		}
 	}
 
-	mountManager.addPatchMount({
-		patch(): Patch
+	function untrackRunningAppDetails(appid: number)
+	{
+		const existing = runningAppDetailsHandles.get(appid);
+		if (existing)
 		{
-			if (typeof (appDetailsStore as any)?.AppDetailsChanged !== "function")
-			{
-				return { unpatch() {} } as Patch;
-			}
-			return beforePatch(
-				appDetailsStore as any,
-				"AppDetailsChanged",
-				args =>
-				{
-					const details = args[0];
-					if (
-						details &&
-						details.achievements?.nTotal === 0 &&
-						appStore?.GetAppOverviewByAppID?.(details.unAppID)?.app_type === 1073741824
-					)
-					{
-						const cached = state.managers.achievementManager.getCachedAchievements(details.unAppID);
-						const steamAchievements = cached ? buildSteamAppAchievements(cached) : undefined;
-						if (steamAchievements)
-						{
-							args[0] = Object.assign({}, details, { achievements: steamAchievements });
-						}
-					}
-				}
-			);
+			runningAppDetailsHandles.delete(appid);
+			try { existing.unregister(); } catch (_) {}
 		}
-	});
+	}
 
-	mountManager.addPatchMount({
-		patch(): Patch
+	function trackRunningAppDetails(appid: number)
+	{
+		if (!appid || typeof appDetailsStore?.RegisterForAppData !== "function")
 		{
-			if (typeof appDetailsStore?.GetAppDetails !== "function")
-			{
-				return { unpatch() {} } as Patch;
-			}
-			return afterPatch(
-				appDetailsStore,
-				"GetAppDetails",
-				(args, ret) =>
-				{
-					const appid: number = args[0];
-					if (
-						ret &&
-						ret.achievements?.nTotal === 0 &&
-						!pendingDetailsSyncApps.has(appid) &&
-						appStore?.GetAppOverviewByAppID?.(appid)?.app_type === 1073741824
-					)
-					{
-						const cached = state.managers.achievementManager.getCachedAchievements(appid);
-						if (cached)
-						{
-							pendingDetailsSyncApps.add(appid);
-							queueMicrotask(() =>
-							{
-								pendingDetailsSyncApps.delete(appid);
-								setAchievements(appid, cached);
-							});
-						}
-					}
-					return ret;
-				}
-			);
+			return;
 		}
-	});
+		untrackRunningAppDetails(appid);
+		try
+		{
+			// Holding a RegisterForAppData subscription while a non-Steam game runs keeps
+			// appData.details warm and invokes our listener synchronously inside Steam's own
+			// AppDetailsChanged @action.bound transaction before MobX notifies overlay UI hooks
+			// (it()/kt() in sp.js), without patching read-only AppDetailsChanged or GetAppDetails.
+			const handle = appDetailsStore.RegisterForAppData(appid, (details) =>
+			{
+				if (details?.achievements && details.achievements.nTotal === 0)
+				{
+					const cached = state.managers.achievementManager.getCachedAchievements(appid);
+					if (cached)
+					{
+						setAchievements(appid, cached);
+					}
+				}
+			});
+			runningAppDetailsHandles.set(appid, handle);
+		} catch (e)
+		{
+			logger.error("Failed registering running app details hook", e);
+		}
+	}
 
 	mountManager.addPatchMount({
 		patch(): Patch
@@ -625,15 +582,27 @@ export default definePlugin(function ()
 			return afterPatch(AppDetailsSections.prototype, 'GetSections', function(this: any, args: any[], ret: Set<string>)
 			{
 				const overview: SteamAppOverview = args?.[0] ?? this?.props?.overview;
-				if (overview?.app_type === 1073741824)
+				if (overview?.app_type === 1073741824 && ret instanceof Set)
 				{
-					if (state.settings.general.game_page)
+					const wantAchievements = Boolean(state.settings.general.game_page);
+					const memo = this && typeof this === "object" ? sectionsMemo.get(this) : undefined;
+					if (memo && memo.source === ret && memo.gamePage === wantAchievements)
 					{
-						ret.add("achievements");
+						return memo.result;
+					}
+					const next = new Set(ret);
+					if (wantAchievements)
+					{
+						next.add("achievements");
 					} else
 					{
-						ret.delete("achievements");
+						next.delete("achievements");
 					}
+					if (this && typeof this === "object")
+					{
+						sectionsMemo.set(this, { source: ret, result: next, gamePage: wantAchievements });
+					}
+					return next;
 				}
 				return ret;
 			});
@@ -643,6 +612,12 @@ export default definePlugin(function ()
 	mountManager.addMount({
 		mount: function (): void
 		{
+			const runningApp = Router?.MainRunningApp as SteamAppOverview | undefined;
+			if (runningApp?.appid && runningApp.app_type === 1073741824)
+			{
+				trackRunningAppDetails(runningApp.appid);
+			}
+
 			lifetimeHook = SteamClient.GameSessions.RegisterForAppLifetimeNotifications((update: {
 				unAppID: number;
 				nInstanceID: number;
@@ -654,6 +629,7 @@ export default definePlugin(function ()
 				{
 					if (update.bRunning)
 					{
+						trackRunningAppDetails(update.unAppID);
 						const cached = state.managers.achievementManager.getCachedAchievements(update.unAppID);
 						if (cached)
 						{
@@ -664,6 +640,7 @@ export default definePlugin(function ()
 						}
 					} else
 					{
+						untrackRunningAppDetails(update.unAppID);
 						state.managers.achievementManager.clearRuntimeCacheForAppId(update.unAppID);
 						state.managers.achievementManager.fetchAchievements(update.unAppID);
 					}
@@ -673,6 +650,10 @@ export default definePlugin(function ()
 		unMount: function (): void
 		{
 			lifetimeHook?.unregister();
+			for (const appid of Array.from(runningAppDetailsHandles.keys()))
+			{
+				untrackRunningAppDetails(appid);
+			}
 		}
 	});
 
