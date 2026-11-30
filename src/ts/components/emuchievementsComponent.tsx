@@ -74,7 +74,7 @@ export const LoadingProgressBar: VFC = () =>
 	useEffect(() =>
 	{
 		const def: CSSProperties = {
-			marginLeft: "20px"
+			wordBreak: "break-all"
 		};
 		if (loadingData.errored) 
 		{
@@ -85,7 +85,7 @@ export const LoadingProgressBar: VFC = () =>
 	return (
 		<ProgressBarWithInfo
 			label={t("loading")}
-			layout="inline"
+			layout="below"
 			bottomSeparator="none"
 			sOperationText={loadingData.game}
 			description={

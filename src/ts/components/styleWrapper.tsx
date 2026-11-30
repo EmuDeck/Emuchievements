@@ -7,10 +7,10 @@ export type PropsWithStyles<P> = P & {
 
 export type StyledComponent<P> = FC<PropsWithStyles<P>>;
 
-export const wrapStyled = <P extends {}>(WrappedComponent: FC<P>, defaultStyle: CSSProperties = {}): StyledComponent<P> => (props) =>
+export const wrapStyled = <P extends {}>(WrappedComponent: FC<P>, defaultStyle: CSSProperties = {}, defaultProps: Partial<P> = {}): StyledComponent<P> => (props) =>
 {
     const { children, style } = props;
-    return <WrappedComponent {...props}>
+    return <WrappedComponent {...defaultProps} {...props}>
         <div style={{
             ...defaultStyle,
             ...style
@@ -27,5 +27,6 @@ export const StyledButtonItem = wrapStyled(ButtonItem, {
     justifyContent: "center",
     gap: "8px",
     width: "100%",
-    boxSizing: "border-box"
-});
+    boxSizing: "border-box",
+    whiteSpace: "nowrap"
+}, { layout: "below" });
