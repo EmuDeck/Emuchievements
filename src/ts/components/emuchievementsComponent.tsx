@@ -1,12 +1,11 @@
-import { CSSProperties, useEffect, useState, VFC } from "react";
+import { useEffect, useState, VFC } from "react";
 import
 {
 	Focusable,
 	Navigation,
 	PanelSection,
 	PanelSectionRow,
-	ProgressBar,
-	ProgressBarWithInfo
+	ProgressBar
 } from "@decky/ui";
 import { useEmuchievementsState } from "../hooks/achievementsContext";
 import { FaCog, FaSync, FaTrash } from "react-icons/fa";
@@ -70,33 +69,44 @@ export const LoadingProgressBar: VFC = () =>
 {
 	const t = useTranslations();
 	const { loadingData } = useEmuchievementsState();
-	const [css, setCss] = useState<CSSProperties>();
-	useEffect(() =>
-	{
-		const def: CSSProperties = {
-			wordBreak: "break-all"
-		};
-		if (loadingData.errored) 
-		{
-			def.color = "red";
-		}
-		setCss(def);
-	}, [loadingData]);
+	const count = !loadingData.fetching ? `${loadingData.processed}/${loadingData.total}` : "";
 	return (
-		<ProgressBarWithInfo
-			label={t("loading")}
-			layout="below"
-			bottomSeparator="none"
-			sOperationText={loadingData.game}
-			description={
-				<div style={css} className="ProgressBarDescription_debug">
-					{(loadingData.errored) ? <>{t("error")}<br /></> : undefined}
-					{loadingData.description}
-				</div>}
-			nProgress={loadingData.percentage}
-			sTimeRemaining={!loadingData.fetching ? `${loadingData.processed}/${loadingData.total}` : ""}
-			indeterminate={loadingData.fetching}
-		/>
+		<div style={{
+			display: "flex",
+			flexDirection: "column",
+			gap: "4px",
+			width: "100%",
+			minWidth: 0,
+			boxSizing: "border-box"
+		}}>
+			<div style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
+				<div style={{ fontWeight: "bold" }}>{t("loading")}</div>
+				<div style={{ flexShrink: 0, fontSize: "12px", opacity: 0.8 }}>{count}</div>
+			</div>
+			{loadingData.game ? (
+				<div style={{
+					whiteSpace: "nowrap",
+					overflow: "hidden",
+					textOverflow: "ellipsis",
+					width: "100%",
+					fontSize: "13px"
+				}}>
+					{loadingData.game}
+				</div>
+			) : undefined}
+			<ProgressBar
+				nProgress={loadingData.percentage}
+				indeterminate={loadingData.fetching} />
+			<div style={{
+				fontSize: "12px",
+				opacity: 0.8,
+				wordBreak: "break-all",
+				color: loadingData.errored ? "red" : undefined
+			}}>
+				{loadingData.errored ? <>{t("error")}<br /></> : undefined}
+				{loadingData.description}
+			</div>
+		</div>
 	);
 };
 
