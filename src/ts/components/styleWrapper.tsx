@@ -1,4 +1,4 @@
-import { ButtonItem } from "decky-frontend-lib";
+import { ButtonItem } from "@decky/ui";
 import { CSSProperties, FC } from "react";
 
 export type PropsWithStyles<P> = P & {
@@ -7,10 +7,10 @@ export type PropsWithStyles<P> = P & {
 
 export type StyledComponent<P> = FC<PropsWithStyles<P>>;
 
-export const wrapStyled = <P extends {}>(WrappedComponent: FC<P>, defaultStyle: CSSProperties = {}): StyledComponent<P> => (props) =>
+export const wrapStyled = <P extends {}>(WrappedComponent: FC<P>, defaultStyle: CSSProperties = {}, defaultProps: Partial<P> = {}): StyledComponent<P> => (props) =>
 {
     const { children, style } = props;
-    return <WrappedComponent {...props}>
+    return <WrappedComponent {...defaultProps} {...props}>
         <div style={{
             ...defaultStyle,
             ...style
@@ -22,5 +22,11 @@ export const wrapStyled = <P extends {}>(WrappedComponent: FC<P>, defaultStyle: 
 
 
 export const StyledButtonItem = wrapStyled(ButtonItem, {
-
-});
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "8px",
+    width: "100%",
+    boxSizing: "border-box",
+    whiteSpace: "nowrap"
+}, { layout: "below" });

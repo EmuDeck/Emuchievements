@@ -1,8 +1,8 @@
 import Logger from "./logger";
 import { SteamAppOverview } from "./SteamTypes";
-import { Promise } from "bluebird";
 import { registerForLoginStateChange, waitForServicesInitialized } from "./LibraryInitializer";
-import { Patch, ServerAPI } from "decky-frontend-lib";
+import { Patch } from "@decky/ui";
+import { routerHook } from "@decky/api";
 import { ComponentType } from "react";
 import { RouteProps } from "react-router";
 
@@ -51,12 +51,10 @@ export class MountManager
 {
 	private mounts: Array<Mountable | AsyncMountable> = [];
 	private logger: Logger;
-	private serverAPI: ServerAPI;
 	private eventBus: EventBus;
 	private clock: Clock;
-	constructor(eventBus: EventBus, logger: Logger, serverAPI: ServerAPI, clock: Clock = systemClock)
+	constructor(eventBus: EventBus, logger: Logger, clock: Clock = systemClock)
 	{
-		this.serverAPI = serverAPI;
 		this.logger = logger;
 		this.eventBus = eventBus;
 		this.clock = clock;
@@ -69,15 +67,14 @@ export class MountManager
 
 	addPageMount(path: string, component: ComponentType, props?: Omit<RouteProps, 'path' | 'children'>): void
 	{
-		let self = this;
 		this.addMount({
 			mount(): void
 			{
-				self.serverAPI.routerHook.addRoute(path, component, props);
+				routerHook.addRoute(path, component, props);
 			},
 			unMount(): void
 			{
-				self.serverAPI.routerHook.removeRoute(path);
+				routerHook.removeRoute(path);
 			}
 		});
 	}
@@ -99,13 +96,31 @@ export class MountManager
 
 	async mount()
 	{
-		await Promise.map(this.mounts, async (mount: Mountable | AsyncMountable) => await mount.mount(), { concurrency: 1 });
+		for (const mount of this.mounts)
+		{
+			try
+			{
+				await mount.mount();
+			} catch (err)
+			{
+				this.logger.error("Error while mounting hook", err);
+			}
+		}
 		this.eventBus.emit({ type: "Mount", createdAt: this.clock.getTimeMs(), mounts: this.mounts });
 	}
 
 	async unMount()
 	{
-		await Promise.map(this.mounts, async (mount: Mountable | AsyncMountable) => await mount.unMount(), { concurrency: 1 });
+		for (let i = this.mounts.length - 1; i >= 0; i--)
+		{
+			try
+			{
+				await this.mounts[i].unMount();
+			} catch (err)
+			{
+				this.logger.error("Error while unmounting hook", err);
+			}
+		}
 		this.eventBus.emit({ type: "Unmount", createdAt: this.clock.getTimeMs(), mounts: this.mounts });
 	}
 

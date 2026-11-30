@@ -97,3 +97,59 @@ std::filesystem::path util::extract(const std::string &archivePath) {
     if (default_file != nullptr) return {default_file->c_str()};
     return {unzippedPath.c_str()};
 }
+
+std::vector<std::string> util::list_entries(const std::string &archivePath, bool &ok) {
+    std::vector<std::string> entries;
+    ok = false;
+
+    struct archive *a = archive_read_new();
+    if (!a) {
+        return entries;
+    }
+
+    archive_read_support_filter_all(a);
+    archive_read_support_format_all(a);
+
+    if (archive_read_open_filename(a, archivePath.c_str(), 10240) != ARCHIVE_OK) {
+        archive_read_free(a);
+        return entries;
+    }
+
+    struct archive_entry *entry;
+    bool failed = false;
+    for (;;) {
+        int r = archive_read_next_header(a, &entry);
+        if (r == ARCHIVE_EOF) {
+            break;
+        }
+        if (r < ARCHIVE_OK) {
+            fprintf(stderr, "%s\n", archive_error_string(a));
+        }
+        if (r < ARCHIVE_WARN) {
+            failed = true;
+            break;
+        }
+
+        if (archive_entry_filetype(entry) == AE_IFDIR) {
+            continue;
+        }
+
+        const char *pathname = archive_entry_pathname(entry);
+        if (!pathname || pathname[0] == '\0') {
+            continue;
+        }
+
+        std::string name(pathname);
+        if (name.back() == '/' || name.back() == '\\') {
+            continue;
+        }
+
+        entries.push_back(std::move(name));
+    }
+
+    archive_read_close(a);
+    archive_read_free(a);
+
+    ok = !failed;
+    return entries;
+}
