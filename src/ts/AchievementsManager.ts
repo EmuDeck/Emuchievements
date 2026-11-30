@@ -12,7 +12,6 @@ import
 } from "./steam-utils";
 import { AllAchievements, GlobalAchievements } from "./SteamTypes";
 import { Promise } from "bluebird";
-import { runInAction } from "mobx";
 import { format, getTranslateFunc } from "./useTranslations";
 import throttledQueue from "throttled-queue";
 import { CacheData, CustomIdsOverrides } from "./settings";
@@ -26,6 +25,46 @@ import { GameInfoAndUserProgress as Game, GetGameInfoAndUserProgressResponse as 
 // const romRegex = "(\\/([a-zA-Z\\d-:_.\\s])+)+(?!\\.AppImage)(\\.zip|\\.7z|\\.iso|\\.bin|\\.chd|\\.cue|\\.img|\\.a26|\\.lnx|\\.ngp|\\.ngc|\\.3dsx|\\.3ds|\\.app|\\.axf|\\.cci|\\.cxi|\\.elf|\\.n64|\\.ndd|\\.u1|\\.v64|\\.z64|\\.nds|\\.dmg|\\.gbc|\\.gba|\\.gb|\\.ciso|\\.dol|\\.gcm|\\.gcz|\\.nkit\\.iso|\\.rvz|\\.wad|\\.wia|\\.wbfs|\\.nes|\\.fds|\\.unif|\\.unf|\\.json|\\.kp|\\.nca|\\.nro|\\.nso|\\.nsp|\\.xci|\\.rpx|\\.wud|\\.wux|\\.wua|\\.32x|\\.cdi|\\.gdi|\\.m3u|\\.gg|\\.gen|\\.md|\\.smd|\\.sms|\\.ecm\\|.mds|\\.pbp|\\.dump|\\.gz|\\.mdf|\\.mrg|\\.prx|\\.bs|\\.fig|\\.sfc|\\.smc|\\.swx|\\.pc2|\\.wsc|\\.ws)";
 const romRegex =
 	'(\\/([^/"])+)+(?!\\.AppImage)(\\.zip|\\.7z|\\.iso|\\.bin|\\.chd|\\.cue|\\.img|\\.a26|\\.lnx|\\.ngp|\\.ngc|\\.elf|\\.n64|\\.ndd|\\.u1|\\.v64|\\.z64|\\.nds|\\.dmg|\\.gbc|\\.gba|\\.gb|\\.ciso|\\.cso|\\.rom|\\.nes|\\.fds|\\.unif|\\.unf|\\.32x|\\.cdi|\\.gdi|\\.m3u|\\.gg|\\.gen|\\.smd|\\.sms|\\.ecm|\\.mds|\\.pbp|\\.dump|\\.gz|\\.mdf|\\.mrg|\\.prx|\\.bs|\\.fig|\\.sfc|\\.smc|\\.swx|\\.pc2|\\.wsc|\\.ws|\\.md|\\.gcm|\\.gcz|\\.rvz|\\.wad|\\.wia|\\.wbfs)';
+
+const ARCHIVE_ROM_REGEX = /\.(zip|7z)$/i;
+
+const NON_ARCADE_LIBRETRO_CORES = new Set([
+	"fceumm", "nestopia", "mesen", "quicknes",
+	"snes9x", "snes9x2002", "snes9x2005", "snes9x2010", "bsnes", "bsnes_hd_beta",
+	"bsnes_mercury_accuracy", "bsnes_mercury_balanced", "bsnes_mercury_performance", "mesen-s",
+	"gambatte", "sameboy", "mgba", "vba_next", "vbam", "gpsp", "gearboy", "tgbdual",
+	"mupen64plus_next", "parallel_n64",
+	"melonds", "melondsds", "desmume", "desmume2015",
+	"citra", "azahar", "dolphin",
+	"genesis_plus_gx", "genesis_plus_gx_wide", "picodrive", "blastem", "gearsystem", "smsplus",
+	"kronos", "yabause", "yabasanshiro", "beetle_saturn", "mednafen_saturn",
+	"beetle_psx", "beetle_psx_hw", "mednafen_psx", "mednafen_psx_hw", "swanstation", "pcsx_rearmed",
+	"pcsx2", "lrps2", "ppsspp",
+	"beetle_pce", "beetle_pce_fast", "mednafen_pce", "mednafen_pce_fast",
+	"beetle_supergrafx", "mednafen_supergrafx", "beetle_pcfx", "mednafen_pcfx",
+	"stella", "stella2014", "atari800", "prosystem", "virtualjaguar", "handy", "beetle_lynx", "mednafen_lynx",
+	"beetle_ngp", "mednafen_ngp", "race", "neocd",
+	"beetle_wswan", "mednafen_wswan", "beetle_vb", "mednafen_vb",
+	"opera", "bluemsx", "fmsx", "vice_x64", "vice_x64sc", "puae", "cap32", "fuse",
+	"gearcoleco", "freeintv", "vecx", "o2em", "freechaf", "potator", "pokemini",
+	"arduous", "wasm4", "tic80", "uzem", "dosbox_pure",
+]);
+
+export function shouldTryArcadeHash(rom: string, launchCommand: string): boolean
+{
+	if (!ARCHIVE_ROM_REGEX.test(rom))
+	{
+		return false;
+	}
+
+	const coreMatch = launchCommand.match(/([a-z0-9_-]+)_libretro/i);
+	if (coreMatch && NON_ARCADE_LIBRETRO_CORES.has(coreMatch[1].toLowerCase()))
+	{
+		return false;
+	}
+
+	return true;
+}
 
 export interface Manager
 {
@@ -223,6 +262,20 @@ export class AchievementManager implements Manager
 
 	private logger: Logger = new Logger("AchievementManager");
 
+	public onAchievementsUpdated?: (appId: number, fetched: FetchedAchievements) => void;
+
+	public getCachedAchievements(appId: number): FetchedAchievements | undefined
+	{
+		const user = this.userAchievements[appId];
+		const global = this.globalAchievements[appId];
+		const retro = this.achievements[appId];
+		if (user?.data && global?.data && retro)
+		{
+			return { user, global, retro };
+		}
+		return undefined;
+	}
+
 	public clearRuntimeCache()
 	{
 		this.userAchievements = { 0: { loading: false } };
@@ -340,8 +393,30 @@ export class AchievementManager implements Manager
 
 					await this.saveCache();
 				} else {
-					const md5 = await call<[string], string>("hash", rom);
-					this.logger.debug(`${app_id} md5: `, md5);
+					let md5 = "";
+					let gameId: number | undefined = undefined;
+
+					if (shouldTryArcadeHash(rom, launchCommand)) {
+						const arcadeMd5 = await call<[string], string>("hash_arcade", rom);
+						this.logger.debug(`${app_id} arcade md5: `, arcadeMd5);
+						if (arcadeMd5 && this.hashes[arcadeMd5]) {
+							const isConsoleArchive = await call<[string], boolean>("is_console_archive", rom);
+							this.logger.debug(`${app_id} is_console_archive: `, isConsoleArchive);
+							if (!isConsoleArchive) {
+								md5 = arcadeMd5;
+								gameId = this.hashes[arcadeMd5];
+							}
+						}
+					}
+
+					if (!gameId) {
+						md5 = await call<[string], string>("hash", rom);
+						this.logger.debug(`${app_id} md5: `, md5);
+						if (md5) {
+							gameId = this.hashes[md5];
+						}
+					}
+
 					if (md5 === "")
 					{
 						this.ids[app_id] = null;
@@ -349,7 +424,6 @@ export class AchievementManager implements Manager
 						return undefined;
 					} else
 					{
-						const gameId = this.hashes[md5];
 						this.ids[app_id] = gameId ?? null;
 						hash = md5;
 						if (gameId) {
@@ -485,7 +559,7 @@ export class AchievementManager implements Manager
 	fetchAchievements(app_id: number): FetchedAchievements
 	{
 		const loading = this.loading[app_id] ?? this.loading[0];
-		const user = this.userAchievements[app_id] ?? this.achievements[0];
+		const user = this.userAchievements[app_id] ?? this.userAchievements[0];
 		const global = this.globalAchievements[app_id] ?? this.globalAchievements[0];
 		const retro = this.achievements[app_id];
 		if (loading)
@@ -521,7 +595,14 @@ export class AchievementManager implements Manager
 				this.userAchievements[app_id] = result.user;
 				this.globalAchievements[app_id] = result.global;
 				this.loading[app_id] = false;
-				try { appDetailsStore.GetAchievements(app_id); } catch (_) {}
+				if (result?.retro && result.user?.data)
+				{
+					try { this.onAchievementsUpdated?.(app_id, result); } catch (_) {}
+					if (appDetailsStore?.GetAppData?.(app_id)?.details?.achievements)
+					{
+						try { appDetailsStore.GetAchievements(app_id); } catch (_) {}
+					}
+				}
 				this._state.notifyUpdate();
 			});
 
@@ -560,7 +641,7 @@ export class AchievementManager implements Manager
 	async fetchAchievementsAsync(app_id: number): Promise<FetchedAchievements | undefined>
 	{
 		const loading = this.loading[app_id] ?? this.loading[0];
-		const user = this.userAchievements[app_id] ?? this.achievements[0];
+		const user = this.userAchievements[app_id] ?? this.userAchievements[0];
 		const global = this.globalAchievements[app_id] ?? this.globalAchievements[0];
 		const retro = this.achievements[app_id];
 
@@ -597,6 +678,15 @@ export class AchievementManager implements Manager
 				this.userAchievements[app_id] = result.user;
 				this.globalAchievements[app_id] = result.global;
 				this.loading[app_id] = false;
+
+				if (result?.retro && result.user?.data)
+				{
+					try { this.onAchievementsUpdated?.(app_id, result); } catch (_) {}
+					if (appDetailsStore?.GetAppData?.(app_id)?.details?.achievements)
+					{
+						try { appDetailsStore.GetAchievements(app_id); } catch (_) {}
+					}
+				}
 
 				return result;
 
@@ -760,30 +850,27 @@ export class AchievementManager implements Manager
 							Object.keys(ret.achieved).length + Object.keys(ret.unachieved).length;
 						const nAchieved = Object.keys(ret.achieved).length;
 						const nTotal = Object.keys(ret.achieved).length + Object.keys(ret.unachieved).length;
-						runInAction(() =>
-						{
-							appAchievementProgressCache.m_achievementProgress.mapCache.set(app_id, {
+						appAchievementProgressCache.m_achievementProgress.mapCache.set(app_id, {
+							all_unlocked: nAchieved === nTotal,
+							appid: app_id,
+							cache_time: new Date().getTime(),
+							percentage: (nAchieved / nTotal) * 100,
+							total: nTotal,
+							unlocked: nAchieved,
+						});
+						appAchievementProgressCache.SaveCacheFile();
+						this.logger.debug(
+							`achievementsCache: `,
+							{
 								all_unlocked: nAchieved === nTotal,
 								appid: app_id,
 								cache_time: new Date().getTime(),
 								percentage: (nAchieved / nTotal) * 100,
 								total: nTotal,
 								unlocked: nAchieved,
-							});
-							appAchievementProgressCache.SaveCacheFile();
-							this.logger.debug(
-								`achievementsCache: `,
-								{
-									all_unlocked: nAchieved === nTotal,
-									appid: app_id,
-									cache_time: new Date().getTime(),
-									percentage: (nAchieved / nTotal) * 100,
-									total: nTotal,
-									unlocked: nAchieved,
-								},
-								appAchievementProgressCache.m_achievementProgress.mapCache.get(app_id)
-							);
-						});
+							},
+							appAchievementProgressCache.m_achievementProgress.mapCache.get(app_id)
+						);
 					}
 				}
 			}

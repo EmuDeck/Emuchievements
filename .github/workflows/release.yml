@@ -4,8 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. v2.0.7)'
+        description: 'Release version (e.g. v2.0.8)'
         required: true
+        type: string
+      release_notes:
+        description: 'Release notes (Markdown)'
+        required: false
+        default: ''
         type: string
 
 permissions:
@@ -14,6 +19,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -24,7 +31,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: latest
+          version: 9
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -65,4 +72,5 @@ jobs:
         with:
           tag_name: ${{ inputs.version }}
           name: ${{ inputs.version }}
+          body: ${{ inputs.release_notes }}
           files: Emuchievements.zip

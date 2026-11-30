@@ -1,6 +1,5 @@
 import Logger from "./logger";
 import { SteamAppOverview } from "./SteamTypes";
-import { Promise } from "bluebird";
 import { registerForLoginStateChange, waitForServicesInitialized } from "./LibraryInitializer";
 import { Patch } from "@decky/ui";
 import { routerHook } from "@decky/api";
@@ -97,13 +96,31 @@ export class MountManager
 
 	async mount()
 	{
-		await Promise.map(this.mounts, async (mount: Mountable | AsyncMountable) => await mount.mount(), { concurrency: 1 });
+		for (const mount of this.mounts)
+		{
+			try
+			{
+				await mount.mount();
+			} catch (err)
+			{
+				this.logger.error("Error while mounting hook", err);
+			}
+		}
 		this.eventBus.emit({ type: "Mount", createdAt: this.clock.getTimeMs(), mounts: this.mounts });
 	}
 
 	async unMount()
 	{
-		await Promise.map(this.mounts, async (mount: Mountable | AsyncMountable) => await mount.unMount(), { concurrency: 1 });
+		for (let i = this.mounts.length - 1; i >= 0; i--)
+		{
+			try
+			{
+				await this.mounts[i].unMount();
+			} catch (err)
+			{
+				this.logger.error("Error while unmounting hook", err);
+			}
+		}
 		this.eventBus.emit({ type: "Unmount", createdAt: this.clock.getTimeMs(), mounts: this.mounts });
 	}
 
