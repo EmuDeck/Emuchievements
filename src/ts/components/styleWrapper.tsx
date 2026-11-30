@@ -22,5 +22,10 @@ export const wrapStyled = <P extends {}>(WrappedComponent: FC<P>, defaultStyle: 
 
 
 export const StyledButtonItem = wrapStyled(ButtonItem, {
-
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "8px",
+    width: "100%",
+    boxSizing: "border-box"
 });
