@@ -1,7 +1,7 @@
 import { useEffect, useState, VFC } from "react";
 import
 {
-	Field,
+	Focusable,
 	Navigation,
 	PanelSection,
 	PanelSectionRow,
@@ -124,37 +124,37 @@ export const GameList: VFC = () =>
 		{
 			return (
 				<PanelSectionRow key={appId}>
-					<Field
-						focusable
-						highlightOnFocus
-						bottomSeparator="none"
-						padding="compact"
-						childrenLayout="below"
-						childrenContainerWidth="max"
-						label={
-							<div style={{
-								whiteSpace: "nowrap",
-								overflow: "hidden",
-								textOverflow: "ellipsis",
-								width: "100%"
-							}}>
-								{appStore.GetAppOverviewByAppID(appId).display_name}
-							</div>
-						}
+					<Focusable
+						style={{
+							display: "flex",
+							flexDirection: "column",
+							gap: "4px",
+							width: "100%",
+							minWidth: 0,
+							boxSizing: "border-box"
+						}}
 						onActivate={() =>
 						{
 							Navigation.Navigate(`/library/app/${appId}/achievements/my/individual`);
 							Navigation.CloseSideMenus();
 						}}>
+						<div style={{
+							whiteSpace: "nowrap",
+							overflow: "hidden",
+							textOverflow: "ellipsis",
+							width: "100%"
+						}}>
+							{appStore.GetAppOverviewByAppID(appId).display_name}
+						</div>
 						<div style={{ display: "flex", alignItems: "center", gap: "8px", width: "100%" }}>
 							<div style={{ flex: 1, minWidth: 0 }}>
-								<ProgressBar focusable={false} nProgress={achievements.percentage} />
+								<ProgressBar nProgress={achievements.percentage} />
 							</div>
 							<div style={{ flexShrink: 0, fontSize: "12px", opacity: 0.8 }}>
 								{`${achievements.achieved}/${achievements.total}`}
 							</div>
 						</div>
-					</Field>
+					</Focusable>
 				</PanelSectionRow>
 			);
 		} else return undefined;
