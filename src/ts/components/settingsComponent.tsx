@@ -12,14 +12,14 @@ import
 	Field,
 	Focusable,
 	PanelSection, PanelSectionRow,
-	SidebarNavigation,
 	TextField,
 	ToggleField,
 	Navigation,
 	Dropdown,
 	ButtonItem,
-} from "decky-frontend-lib";
+} from "@decky/ui";
 import { useEmuchievementsState } from "../hooks/achievementsContext";
+import { toaster } from "@decky/api";
 import { ReactMarkdown, ReactMarkdownOptions } from "react-markdown/lib/react-markdown";
 import remarkGfm from "remark-gfm";
 import { useTranslations } from "../useTranslations";
@@ -70,8 +70,6 @@ const GeneralSettings: VFC = () =>
 	const t = useTranslations();
 	const { settings } = useEmuchievementsState();
 	return (<div style={{
-		marginTop: '40px',
-		height: 'calc( 100% - 40px )',
 	}}>
 		<PanelSection title={t("settingsGeneral")}>
 			<PanelSectionRow>
@@ -114,7 +112,7 @@ const GeneralSettings: VFC = () =>
 const RetroAchievementsSettings: VFC = () =>
 {
 	const t = useTranslations();
-	const { serverAPI, loadingData, loggedIn, login, settings } = useEmuchievementsState();
+	const { loadingData, login, settings } = useEmuchievementsState();
 	const [loginData , setLoginData] = useState({
 		username: '',
 		api_key: '',
@@ -132,11 +130,9 @@ const RetroAchievementsSettings: VFC = () =>
 			username: settings.retroachievements.username,
 			api_key: settings.retroachievements.api_key
 		})
-	}, []);
+	}, [settings.retroachievements.username, settings.retroachievements.api_key]);
 
 	return (<div style={{
-		marginTop: '40px',
-		height: 'calc( 100% - 40px )',
 	}}>
 		<PanelSection title={t("settingsRetroAchievements")}>
 			<PanelSectionRow>
@@ -172,14 +168,14 @@ const RetroAchievementsSettings: VFC = () =>
 					{
 						const { username, api_key } = loginData;
 
-						await login({
+						const result = await login({
 							username,
 							api_key,
 						});
 
-						serverAPI.toaster.toast({
+						toaster.toast({
 							title: t("title"),
-							body: await loggedIn ? t("loginSuccess") : t("loginFailed")
+							body: result ? t("loginSuccess") : t("loginFailed")
 						});
 					}}>
 					Login
@@ -294,7 +290,6 @@ const CustomIdsOverrides: VFC = () => {
 
 	return (
 		<div style={{
-			marginTop: '40px',
 			height: 'calc(100% - 40px)',
 		}}>
 			<ButtonItem layout="below" onClick={() => save()}>
@@ -353,19 +348,11 @@ const CustomIdsOverrides: VFC = () => {
 
 export const SettingsComponent: VFC = () =>
 {
-	const t = useTranslations();
-	return <SidebarNavigation title={t("settingsTitle")} showTitle pages={[
-		{
-			title: t("settingsGeneral"),
-			content: <GeneralSettings />,
-		},
-		{
-			title: t("settingsRetroAchievements"),
-			content: <RetroAchievementsSettings />,
-		},
-		{
-			title: t("settingsCustomIdsOverrides"),
-			content: <CustomIdsOverrides />,
-		}
-	]} />;
+	return (
+		<div style={{ paddingBottom: "20px" }}>
+			<GeneralSettings />
+			<RetroAchievementsSettings />
+			<CustomIdsOverrides />
+		</div>
+	);
 };

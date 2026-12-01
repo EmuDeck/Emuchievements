@@ -1,30 +1,25 @@
-import { CSSProperties, useEffect, useState, VFC } from "react";
+import { useEffect, useState, VFC } from "react";
 import
 {
-	Field,
+	Focusable,
 	Navigation,
 	PanelSection,
 	PanelSectionRow,
-	ProgressBarItem,
-	ProgressBarWithInfo
-} from "decky-frontend-lib";
+	ProgressBar
+} from "@decky/ui";
 import { useEmuchievementsState } from "../hooks/achievementsContext";
-import { FaCog, FaSync, FaTrash } from "react-icons/fa";
+import { FaArrowLeft, FaCog, FaSync, FaTrash } from "react-icons/fa";
 import { useTranslations } from "../useTranslations";
 import React from "react";
 import { StyledButtonItem } from "./styleWrapper";
+import { SettingsComponent } from "./settingsComponent";
 
-export const SettingsButton: VFC = () =>
+export const SettingsButton: VFC<{ onOpen: () => void }> = ({ onOpen }) =>
 {
 	const t = useTranslations();
 
 	return (
-		<StyledButtonItem onClick={() =>
-		{
-			Navigation.CloseSideMenus();
-			Navigation.Navigate("/emuchievements/settings");
-		}}
-		>
+		<StyledButtonItem onClick={onOpen}>
 			<FaCog />
 			{t("settings")}
 		</StyledButtonItem>
@@ -70,33 +65,44 @@ export const LoadingProgressBar: VFC = () =>
 {
 	const t = useTranslations();
 	const { loadingData } = useEmuchievementsState();
-	const [css, setCss] = useState<CSSProperties>();
-	useEffect(() =>
-	{
-		const def: CSSProperties = {
-			marginLeft: "20px"
-		};
-		if (loadingData.errored) 
-		{
-			def.color = "red";
-		}
-		setCss(def);
-	}, [loadingData]);
+	const count = !loadingData.fetching ? `${loadingData.processed}/${loadingData.total}` : "";
 	return (
-		<ProgressBarWithInfo
-			label={t("loading")}
-			layout="inline"
-			bottomSeparator="none"
-			sOperationText={loadingData.game}
-			description={
-				<div style={css} className="ProgressBarDescription_debug">
-					{(loadingData.errored) ? <>{t("error")}<br /></> : undefined}
-					{loadingData.description}
-				</div>}
-			nProgress={loadingData.percentage}
-			sTimeRemaining={!loadingData.fetching ? `${loadingData.processed}/${loadingData.total}` : ""}
-			indeterminate={loadingData.fetching}
-		/>
+		<div style={{
+			display: "flex",
+			flexDirection: "column",
+			gap: "4px",
+			width: "100%",
+			minWidth: 0,
+			boxSizing: "border-box"
+		}}>
+			<div style={{ display: "flex", justifyContent: "space-between", gap: "8px" }}>
+				<div style={{ fontWeight: "bold" }}>{t("loading")}</div>
+				<div style={{ flexShrink: 0, fontSize: "12px", opacity: 0.8 }}>{count}</div>
+			</div>
+			{loadingData.game ? (
+				<div style={{
+					whiteSpace: "nowrap",
+					overflow: "hidden",
+					textOverflow: "ellipsis",
+					width: "100%",
+					fontSize: "13px"
+				}}>
+					{loadingData.game}
+				</div>
+			) : undefined}
+			<ProgressBar
+				nProgress={loadingData.percentage}
+				indeterminate={loadingData.fetching} />
+			<div style={{
+				fontSize: "12px",
+				opacity: 0.8,
+				wordBreak: "break-all",
+				color: loadingData.errored ? "red" : undefined
+			}}>
+				{loadingData.errored ? <>{t("error")}<br /></> : undefined}
+				{loadingData.description}
+			</div>
+		</div>
 	);
 };
 
@@ -118,19 +124,37 @@ export const GameList: VFC = () =>
 		{
 			return (
 				<PanelSectionRow key={appId}>
-					<Field
-						label={appStore.GetAppOverviewByAppID(appId).display_name}
+					<Focusable
+						style={{
+							display: "flex",
+							flexDirection: "column",
+							gap: "4px",
+							width: "100%",
+							minWidth: 0,
+							boxSizing: "border-box"
+						}}
 						onActivate={() =>
 						{
 							Navigation.Navigate(`/library/app/${appId}/achievements/my/individual`);
 							Navigation.CloseSideMenus();
 						}}>
-						<ProgressBarItem
-							nProgress={achievements.percentage}
-							layout="inline"
-							description={`${achievements.achieved}/${achievements.total}`}
-							bottomSeparator="none" />
-					</Field>
+						<div style={{
+							whiteSpace: "nowrap",
+							overflow: "hidden",
+							textOverflow: "ellipsis",
+							width: "100%"
+						}}>
+							{appStore.GetAppOverviewByAppID(appId).display_name}
+						</div>
+						<div style={{ display: "flex", alignItems: "center", gap: "8px", width: "100%" }}>
+							<div style={{ flex: 1, minWidth: 0 }}>
+								<ProgressBar nProgress={achievements.percentage} />
+							</div>
+							<div style={{ flexShrink: 0, fontSize: "12px", opacity: 0.8 }}>
+								{`${achievements.achieved}/${achievements.total}`}
+							</div>
+						</div>
+					</Focusable>
 				</PanelSectionRow>
 			);
 		} else return undefined;
@@ -140,12 +164,32 @@ export const GameList: VFC = () =>
 export const EmuchievementsComponent: VFC = () =>
 {
 	const { loadingData } = useEmuchievementsState();
+	const [showSettings, setShowSettings] = useState(false);
+
+	// Settings are shown inside the side panel: pages registered through routerHook
+	// rendered blank after Steam's UI update.
+	if (showSettings)
+	{
+		return (
+			<>
+				<PanelSection>
+					<PanelSectionRow>
+						<StyledButtonItem onClick={() => setShowSettings(false)}>
+							<FaArrowLeft />
+							Back
+						</StyledButtonItem>
+					</PanelSectionRow>
+				</PanelSection>
+				<SettingsComponent />
+			</>
+		);
+	}
 
 	return (
 		loadingData.globalLoading ?
 			<PanelSection>
 				<PanelSectionRow>
-					<SettingsButton />
+					<SettingsButton onOpen={() => setShowSettings(true)} />
 				</PanelSectionRow>
 				<PanelSectionRow>
 					<LoadingProgressBar />
@@ -153,7 +197,7 @@ export const EmuchievementsComponent: VFC = () =>
 			</PanelSection> : (loadingData.errored ?
 				<PanelSection>
 					<PanelSectionRow>
-						<SettingsButton />
+						<SettingsButton onOpen={() => setShowSettings(true)} />
 					</PanelSectionRow>
 					<PanelSectionRow>
 						<RefreshButton />
@@ -167,7 +211,7 @@ export const EmuchievementsComponent: VFC = () =>
 				</PanelSection> :
 				<PanelSection>
 					<PanelSectionRow>
-						<SettingsButton />
+						<SettingsButton onOpen={() => setShowSettings(true)} />
 					</PanelSectionRow>
 					<PanelSectionRow>
 						<RefreshButton />

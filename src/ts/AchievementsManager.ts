@@ -1,4 +1,5 @@
-import { ServerAPI, sleep } from "decky-frontend-lib";
+import { sleep } from "@decky/ui";
+import { call, fetchNoCors, toaster } from "@decky/api";
 import { rawGameToGame, retroAchievementToSteamAchievement } from "./Mappers";
 import Logger from "./logger";
 import { EmuchievementsState } from "./hooks/achievementsContext";
@@ -11,7 +12,6 @@ import
 } from "./steam-utils";
 import { AllAchievements, GlobalAchievements } from "./SteamTypes";
 import { Promise } from "bluebird";
-import { runInAction } from "mobx";
 import { format, getTranslateFunc } from "./useTranslations";
 import throttledQueue from "throttled-queue";
 import { CacheData, CustomIdsOverrides } from "./settings";
@@ -24,7 +24,47 @@ import { GameInfoAndUserProgress as Game, GetGameInfoAndUserProgressResponse as 
 
 // const romRegex = "(\\/([a-zA-Z\\d-:_.\\s])+)+(?!\\.AppImage)(\\.zip|\\.7z|\\.iso|\\.bin|\\.chd|\\.cue|\\.img|\\.a26|\\.lnx|\\.ngp|\\.ngc|\\.3dsx|\\.3ds|\\.app|\\.axf|\\.cci|\\.cxi|\\.elf|\\.n64|\\.ndd|\\.u1|\\.v64|\\.z64|\\.nds|\\.dmg|\\.gbc|\\.gba|\\.gb|\\.ciso|\\.dol|\\.gcm|\\.gcz|\\.nkit\\.iso|\\.rvz|\\.wad|\\.wia|\\.wbfs|\\.nes|\\.fds|\\.unif|\\.unf|\\.json|\\.kp|\\.nca|\\.nro|\\.nso|\\.nsp|\\.xci|\\.rpx|\\.wud|\\.wux|\\.wua|\\.32x|\\.cdi|\\.gdi|\\.m3u|\\.gg|\\.gen|\\.md|\\.smd|\\.sms|\\.ecm\\|.mds|\\.pbp|\\.dump|\\.gz|\\.mdf|\\.mrg|\\.prx|\\.bs|\\.fig|\\.sfc|\\.smc|\\.swx|\\.pc2|\\.wsc|\\.ws)";
 const romRegex =
-	'(\\/([^/"])+)+(?!\\.AppImage)(\\.zip|\\.7z|\\.iso|\\.bin|\\.chd|\\.cue|\\.img|\\.a26|\\.lnx|\\.ngp|\\.ngc|\\.elf|\\.n64|\\.ndd|\\.u1|\\.v64|\\.z64|\\.nds|\\.dmg|\\.gbc|\\.gba|\\.gb|\\.ciso|\\.cso|\\.rom|\\.nes|\\.fds|\\.unif|\\.unf|\\.32x|\\.cdi|\\.gdi|\\.m3u|\\.gg|\\.gen|\\.smd|\\.sms|\\.ecm|\\.mds|\\.pbp|\\.dump|\\.gz|\\.mdf|\\.mrg|\\.prx|\\.bs|\\.fig|\\.sfc|\\.smc|\\.swx|\\.pc2|\\.wsc|\\.ws|\\.md)';
+	'(\\/([^/"])+)+(?!\\.AppImage)(\\.zip|\\.7z|\\.iso|\\.bin|\\.chd|\\.cue|\\.img|\\.a26|\\.lnx|\\.ngp|\\.ngc|\\.elf|\\.n64|\\.ndd|\\.u1|\\.v64|\\.z64|\\.nds|\\.dmg|\\.gbc|\\.gba|\\.gb|\\.ciso|\\.cso|\\.rom|\\.nes|\\.fds|\\.unif|\\.unf|\\.32x|\\.cdi|\\.gdi|\\.m3u|\\.gg|\\.gen|\\.smd|\\.sms|\\.ecm|\\.mds|\\.pbp|\\.dump|\\.gz|\\.mdf|\\.mrg|\\.prx|\\.bs|\\.fig|\\.sfc|\\.smc|\\.swx|\\.pc2|\\.wsc|\\.ws|\\.md|\\.gcm|\\.gcz|\\.rvz|\\.wad|\\.wia|\\.wbfs)';
+
+const ARCHIVE_ROM_REGEX = /\.(zip|7z)$/i;
+
+const NON_ARCADE_LIBRETRO_CORES = new Set([
+	"fceumm", "nestopia", "mesen", "quicknes",
+	"snes9x", "snes9x2002", "snes9x2005", "snes9x2010", "bsnes", "bsnes_hd_beta",
+	"bsnes_mercury_accuracy", "bsnes_mercury_balanced", "bsnes_mercury_performance", "mesen-s",
+	"gambatte", "sameboy", "mgba", "vba_next", "vbam", "gpsp", "gearboy", "tgbdual",
+	"mupen64plus_next", "parallel_n64",
+	"melonds", "melondsds", "desmume", "desmume2015",
+	"citra", "azahar", "dolphin",
+	"genesis_plus_gx", "genesis_plus_gx_wide", "picodrive", "blastem", "gearsystem", "smsplus",
+	"kronos", "yabause", "yabasanshiro", "beetle_saturn", "mednafen_saturn",
+	"beetle_psx", "beetle_psx_hw", "mednafen_psx", "mednafen_psx_hw", "swanstation", "pcsx_rearmed",
+	"pcsx2", "lrps2", "ppsspp",
+	"beetle_pce", "beetle_pce_fast", "mednafen_pce", "mednafen_pce_fast",
+	"beetle_supergrafx", "mednafen_supergrafx", "beetle_pcfx", "mednafen_pcfx",
+	"stella", "stella2014", "atari800", "prosystem", "virtualjaguar", "handy", "beetle_lynx", "mednafen_lynx",
+	"beetle_ngp", "mednafen_ngp", "race", "neocd",
+	"beetle_wswan", "mednafen_wswan", "beetle_vb", "mednafen_vb",
+	"opera", "bluemsx", "fmsx", "vice_x64", "vice_x64sc", "puae", "cap32", "fuse",
+	"gearcoleco", "freeintv", "vecx", "o2em", "freechaf", "potator", "pokemini",
+	"arduous", "wasm4", "tic80", "uzem", "dosbox_pure",
+]);
+
+export function shouldTryArcadeHash(rom: string, launchCommand: string): boolean
+{
+	if (!ARCHIVE_ROM_REGEX.test(rom))
+	{
+		return false;
+	}
+
+	const coreMatch = launchCommand.match(/([a-z0-9_-]+)_libretro/i);
+	if (coreMatch && NON_ARCADE_LIBRETRO_CORES.has(coreMatch[1].toLowerCase()))
+	{
+		return false;
+	}
+
+	return true;
+}
 
 export interface Manager
 {
@@ -182,11 +222,6 @@ export class AchievementManager implements Manager
 		this.state.loadingData.fetching = value;
 	}
 
-	get serverAPI(): ServerAPI
-	{
-		return this.state.serverAPI;
-	}
-
 	constructor(state: EmuchievementsState)
 	{
 		this._state = state;
@@ -226,6 +261,20 @@ export class AchievementManager implements Manager
 	private loading: Record<number, boolean> = { 0: false };
 
 	private logger: Logger = new Logger("AchievementManager");
+
+	public onAchievementsUpdated?: (appId: number, fetched: FetchedAchievements) => void;
+
+	public getCachedAchievements(appId: number): FetchedAchievements | undefined
+	{
+		const user = this.userAchievements[appId];
+		const global = this.globalAchievements[appId];
+		const retro = this.achievements[appId];
+		if (user?.data && global?.data && retro)
+		{
+			return { user, global, retro };
+		}
+		return undefined;
+	}
 
 	public clearRuntimeCache()
 	{
@@ -282,7 +331,7 @@ export class AchievementManager implements Manager
 			return undefined;
 		};
 
-		await waitForOnline(this.serverAPI);
+		await waitForOnline();
 		const shortcut = await getAppDetails(app_id);
 		this.logger.debug(`${app_id} shortcut: `, shortcut);
 		let hash: string | null = null;
@@ -336,32 +385,53 @@ export class AchievementManager implements Manager
 							this.customIdsOverrides[app_id].hash = appMd5Hash;
 						}
 
-						this.ids[app_id] = this.hashes[hash];
-					}
+						const resolvedId = this.hashes[hash];
+							if (resolvedId) {
+								this.ids[app_id] = resolvedId;
+							}
+						}
 
 					await this.saveCache();
 				} else {
-					const md5 = await this.serverAPI.callPluginMethod<
-						{
-							path: string;
-						},
-						string
-					>("hash", { path: rom });
-					this.logger.debug(`${app_id} md5: `, md5.result);
-					if (md5.success)
-					{
-						if (md5.result === "")
-						{
-							this.ids[app_id] = null;
-							await this.saveCache();
-							return undefined;
-						} else
-						{
-							this.ids[app_id] = this.hashes[md5.result];
-							hash = md5.result;
-							await this.saveCache();
+					let md5 = "";
+					let gameId: number | undefined = undefined;
+
+					if (shouldTryArcadeHash(rom, launchCommand)) {
+						const arcadeMd5 = await call<[string], string>("hash_arcade", rom);
+						this.logger.debug(`${app_id} arcade md5: `, arcadeMd5);
+						if (arcadeMd5 && this.hashes[arcadeMd5]) {
+							const isConsoleArchive = await call<[string], boolean>("is_console_archive", rom);
+							this.logger.debug(`${app_id} is_console_archive: `, isConsoleArchive);
+							if (!isConsoleArchive) {
+								md5 = arcadeMd5;
+								gameId = this.hashes[arcadeMd5];
+							}
 						}
-					} else throw new Error(md5.result);
+					}
+
+					if (!gameId) {
+						md5 = await call<[string], string>("hash", rom);
+						this.logger.debug(`${app_id} md5: `, md5);
+						if (md5) {
+							gameId = this.hashes[md5];
+						}
+					}
+
+					if (md5 === "")
+					{
+						this.ids[app_id] = null;
+						await this.saveCache();
+						return undefined;
+					} else
+					{
+						this.ids[app_id] = gameId ?? null;
+						hash = md5;
+						if (gameId) {
+							this.customIdsOverrides[app_id].retro_achivement_game_id = gameId;
+							this.customIdsOverrides[app_id].hash = md5;
+						}
+						await this.saveCache();
+					}
 				}
 			} else
 			{
@@ -388,10 +458,7 @@ export class AchievementManager implements Manager
 					await sleep(sleep_ms);
 					sleep_ms *= 2;
 				}
-				const response = await this.serverAPI.fetchNoCors<{
-					body: string;
-					status: number;
-				}>(
+				const response = await fetchNoCors(
 					`https://retroachievements.org/API/API_GetGameInfoAndUserProgress.php?z=${settings.retroachievements.username}&y=${settings.retroachievements.api_key}&u=${settings.retroachievements.username}&g=${game_id}`,
 					{
 						headers: {
@@ -399,48 +466,43 @@ export class AchievementManager implements Manager
 						},
 					}
 				);
-				if (response.success)
+				if (
+					response.status == 429 ||
+					response.status == 504 ||
+					response.status == 500
+				)
 				{
-					if (
-						response.result.status == 429 ||
-						response.result.status == 504 ||
-						response.result.status == 500
-					)
-					{
-						this.logger.debug(`response status was ${response.result.status}, retrying`, retry);
-						retry++;
-					} else if (response.result.status == 200)
-					{
-						const game = JSON.parse(response.result.body) as GameRaw;
+					this.logger.debug(`response status was ${response.status}, retrying`, retry);
+					retry++;
+				} else if (response.status == 200)
+				{
+					const body = await response.text();
+					const game = JSON.parse(body) as GameRaw;
 
-						this.logger.debug(`${app_id} game: `, game);
-						if (game_id && hash)
-						{
-							const result: AchievementsData = {
-								game_id: game_id,
-								game: rawGameToGame(game),
-								md5: hash,
-								last_updated_at: new Date(),
-							};
-							if (Object.keys(result.game?.achievements)?.length == 0)
-							{
-								return undefined;
-							}
-							this.achievements[app_id] = result;
-							this.logger.debug(`${app_id} result:`, result);
-							return result;
-						} else
+					this.logger.debug(`${app_id} game: `, game);
+					if (game_id && hash)
+					{
+						const result: AchievementsData = {
+							game_id: game_id,
+							game: rawGameToGame(game),
+							md5: hash,
+							last_updated_at: new Date(),
+						};
+						if (Object.keys(result.game?.achievements)?.length == 0)
 						{
 							return undefined;
 						}
+						this.achievements[app_id] = result;
+						this.logger.debug(`${app_id} result:`, result);
+						return result;
 					} else
 					{
-						this.logger.debug(`gameResponse: ${JSON.stringify(response, undefined, "\t")}`);
-						throw new Error(`${response.result.status}`);
+						return undefined;
 					}
 				} else
 				{
-					throw new Error(response.result);
+					this.logger.debug(`gameResponse: status ${response.status}`);
+					throw new Error(`${response.status}`);
 				}
 			}
 			throw new Error("Maximum retries exceeded");
@@ -497,7 +559,7 @@ export class AchievementManager implements Manager
 	fetchAchievements(app_id: number): FetchedAchievements
 	{
 		const loading = this.loading[app_id] ?? this.loading[0];
-		const user = this.userAchievements[app_id] ?? this.achievements[0];
+		const user = this.userAchievements[app_id] ?? this.userAchievements[0];
 		const global = this.globalAchievements[app_id] ?? this.globalAchievements[0];
 		const retro = this.achievements[app_id];
 		if (loading)
@@ -533,6 +595,15 @@ export class AchievementManager implements Manager
 				this.userAchievements[app_id] = result.user;
 				this.globalAchievements[app_id] = result.global;
 				this.loading[app_id] = false;
+				if (result?.retro && result.user?.data)
+				{
+					try { this.onAchievementsUpdated?.(app_id, result); } catch (_) {}
+					if (appDetailsStore?.GetAppData?.(app_id)?.details?.achievements)
+					{
+						try { appDetailsStore.GetAchievements(app_id); } catch (_) {}
+					}
+				}
+				this._state.notifyUpdate();
 			});
 
 			return loadingFetchedAchievements;
@@ -570,7 +641,7 @@ export class AchievementManager implements Manager
 	async fetchAchievementsAsync(app_id: number): Promise<FetchedAchievements | undefined>
 	{
 		const loading = this.loading[app_id] ?? this.loading[0];
-		const user = this.userAchievements[app_id] ?? this.achievements[0];
+		const user = this.userAchievements[app_id] ?? this.userAchievements[0];
 		const global = this.globalAchievements[app_id] ?? this.globalAchievements[0];
 		const retro = this.achievements[app_id];
 
@@ -608,6 +679,15 @@ export class AchievementManager implements Manager
 				this.globalAchievements[app_id] = result.global;
 				this.loading[app_id] = false;
 
+				if (result?.retro && result.user?.data)
+				{
+					try { this.onAchievementsUpdated?.(app_id, result); } catch (_) {}
+					if (appDetailsStore?.GetAppData?.(app_id)?.details?.achievements)
+					{
+						try { appDetailsStore.GetAchievements(app_id); } catch (_) {}
+					}
+				}
+
 				return result;
 
 			});
@@ -626,7 +706,7 @@ export class AchievementManager implements Manager
 		try
 		{
 			this.errored = false
-			if (!await checkOnlineStatus(this.serverAPI))
+			if (!await checkOnlineStatus())
 				throw new Error("No Internet");
 			if (await this.state.loggedIn)
 			{
@@ -637,7 +717,9 @@ export class AchievementManager implements Manager
 					this.fetching = true;
 					this.clearRuntimeCache();
 
+					this.logger.log("Fetching non-Steam app IDs");
 					const allNonSteamAppIds = await getAllNonSteamAppIds();
+					this.logger.log(`Found ${allNonSteamAppIds.length} non-Steam apps`);
 					const nonSteamAppIdsWithRetroAchievementId = allNonSteamAppIds.filter((appId) => {
 							if (this.ids[appId] !== null) {
 								return true;
@@ -649,12 +731,16 @@ export class AchievementManager implements Manager
 
 							return false;
 						})
+					this.logger.log(`${nonSteamAppIdsWithRetroAchievementId.length} apps have RetroAchievements IDs`);
 
 					// NOTE: Checks for games what does not exists in user library and removes them from
 					//       `cache` configuration
 					const gameIdsToBeRemoved = Object.keys(this.customIdsOverrides)
 						.filter((appId) => !allNonSteamAppIds.includes(Number.parseInt(appId, 10)));
 
+					if (gameIdsToBeRemoved.length > 0) {
+						this.logger.log(`Removing ${gameIdsToBeRemoved.length} stale cache entries: ${gameIdsToBeRemoved.join(", ")}`);
+					}
 					for (const gameIdToBeRemoved of gameIdsToBeRemoved) {
 						const gameIdToBeRemovedAsNumber = Number.parseInt(gameIdToBeRemoved, 10);
 
@@ -666,7 +752,7 @@ export class AchievementManager implements Manager
 				}
 			} else
 			{
-				this.serverAPI.toaster.toast({
+				toaster.toast({
 					title: this.t("title"),
 					body: this.t("noLogin"),
 				});
@@ -685,6 +771,7 @@ export class AchievementManager implements Manager
 	{
 		try
 		{
+			this.logger.log(`Refreshing achievements for ${app_ids.length} apps`);
 			this.fetching = false;
 			this.total = app_ids.length;
 			this.processed = 0;
@@ -693,6 +780,7 @@ export class AchievementManager implements Manager
 				concurrency: 8,
 			});
 
+			this.logger.log("Finished refreshing achievements");
 			this.globalLoading = false;
 			this.game = this.t("fetching");
 			this.description = "";
@@ -734,6 +822,7 @@ export class AchievementManager implements Manager
 			});
 		} catch (e)
 		{
+			this.logger.error(e, `Error refreshing achievements for app ${app_id}`);
 			throw e;
 		}
 	}
@@ -761,30 +850,27 @@ export class AchievementManager implements Manager
 							Object.keys(ret.achieved).length + Object.keys(ret.unachieved).length;
 						const nAchieved = Object.keys(ret.achieved).length;
 						const nTotal = Object.keys(ret.achieved).length + Object.keys(ret.unachieved).length;
-						runInAction(() =>
-						{
-							appAchievementProgressCache.m_achievementProgress.mapCache.set(app_id, {
+						appAchievementProgressCache.m_achievementProgress.mapCache.set(app_id, {
+							all_unlocked: nAchieved === nTotal,
+							appid: app_id,
+							cache_time: new Date().getTime(),
+							percentage: (nAchieved / nTotal) * 100,
+							total: nTotal,
+							unlocked: nAchieved,
+						});
+						appAchievementProgressCache.SaveCacheFile();
+						this.logger.debug(
+							`achievementsCache: `,
+							{
 								all_unlocked: nAchieved === nTotal,
 								appid: app_id,
 								cache_time: new Date().getTime(),
 								percentage: (nAchieved / nTotal) * 100,
 								total: nTotal,
 								unlocked: nAchieved,
-							});
-							appAchievementProgressCache.SaveCacheFile();
-							this.logger.debug(
-								`achievementsCache: `,
-								{
-									all_unlocked: nAchieved === nTotal,
-									appid: app_id,
-									cache_time: new Date().getTime(),
-									percentage: (nAchieved / nTotal) * 100,
-									total: nTotal,
-									unlocked: nAchieved,
-								},
-								appAchievementProgressCache.m_achievementProgress.mapCache.get(app_id)
-							);
-						});
+							},
+							appAchievementProgressCache.m_achievementProgress.mapCache.get(app_id)
+						);
 					}
 				}
 			}
@@ -794,6 +880,7 @@ export class AchievementManager implements Manager
 			};
 		} catch (e)
 		{
+			this.logger.error(e, `Error counting achievements for app ${app_id}`);
 			throw e;
 		}
 	}
@@ -806,18 +893,16 @@ export class AchievementManager implements Manager
 	async init(): Promise<void>
 	{
 		await this.loadCache();
-		const response = await this.serverAPI.fetchNoCors<{
-			body: string;
-			status: number;
-		}>("https://retroachievements.org/dorequest.php?r=hashlibrary", {
+		const response = await fetchNoCors("https://retroachievements.org/dorequest.php?r=hashlibrary", {
 			headers: {
 				"User-Agent": `Emuchievements/${process.env.VERSION} (+https://github.com/EmuDeck/Emuchievements)`,
 			},
 		});
-		if (response.success)
+		if (response.ok)
 		{
+			const body = await response.text();
 			this.hashes = (
-				JSON.parse(response.result.body.toLowerCase()) as { md5list: Record<string, number>; }
+				JSON.parse(body.toLowerCase()) as { md5list: Record<string, number>; }
 			).md5list;
 		}
 		await this.refresh();
