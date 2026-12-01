@@ -47,6 +47,7 @@ interface EmuchievementsStateContext
 	settings: Settings,
 	loggedIn: Promise<boolean>,
 	refresh(): Promise<void>,
+	fullRescan(): Promise<void>,
 	login(login: Login): Promise<boolean>;
 }
 
@@ -182,6 +183,7 @@ export class EmuchievementsState
 			settings: this.settings,
 			loggedIn: this.loggedIn,
 			refresh: () => this.refresh(),
+			fullRescan: () => this.fullRescan(),
 			login: (login: Login) => this.login(login),
 		};
 	}
@@ -284,6 +286,12 @@ export class EmuchievementsState
 		{
 			this.notifyUpdate();
 		});
+	}
+
+	async fullRescan(): Promise<void>
+	{
+		await this._managers.achievementManager.fullRescan();
+		this.notifyUpdate();
 	}
 
 	async login({ username, api_key }: Login): Promise<boolean>

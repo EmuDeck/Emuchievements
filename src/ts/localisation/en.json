@@ -20,6 +20,8 @@
 	"settings": "Settings",
 	"achievements": "Achievements",
 	"refresh": "Refresh",
+	"fullRescan": "Full Rescan",
+	"fullRescanDescription": "Re-download hash library, re-check unmatched ROMs, and re-fetch achievements for all games.",
 	"clear": "Clear Cache",
 	"loading": "Loading",
 	"fetching": "Fetching",

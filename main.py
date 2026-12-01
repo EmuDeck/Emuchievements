@@ -1,21 +1,31 @@
+import asyncio
 import hashlib
 import json
 import logging
 import math
 import os
+import shutil
 import subprocess
+import time
+import urllib.request
 import zipfile
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 import decky_plugin
 
-logging.basicConfig(
-	filename="/tmp/emuchievements.log",
-	format='[Emuchievements] %(asctime)s %(levelname)s %(message)s',
-	filemode='w+',
-	force=True
-)
-logger = logging.getLogger()
-logger.setLevel(logging.DEBUG)  # can be changed to logging.DEBUG for debugging issues
+logger = getattr(decky_plugin, "logger", None)
+if logger is None:
+	logger = logging.getLogger("Emuchievements")
+	log_file = getattr(decky_plugin, "DECKY_PLUGIN_LOG", None)
+	if not log_file:
+		log_dir = getattr(decky_plugin, "DECKY_PLUGIN_LOG_DIR", None)
+		if log_dir:
+			os.makedirs(log_dir, exist_ok=True)
+			log_file = os.path.join(log_dir, "emuchievements.log")
+	if log_file and not logger.handlers:
+		handler = logging.FileHandler(log_file, encoding="utf-8")
+		handler.setFormatter(logging.Formatter('[Emuchievements] %(asctime)s %(levelname)s %(message)s'))
+		logger.addHandler(handler)
+logger.setLevel(logging.DEBUG)
 
 ARCHIVE_EXTENSIONS = {".zip", ".7z"}
 
@@ -85,6 +95,95 @@ ARCHIVE_SIDECAR_EXTENSIONS = {
 	".jpg", ".jpeg", ".png", ".bmp", ".gif",
 	".srm", ".sav", ".ips", ".bps", ".ups",
 }
+
+CACHE_DIR_NAME = "achievements_cache"
+GAMES_DIR_NAME = "games"
+CACHE_INDEX_FILE = "index.json"
+HASHLIBRARY_FILE = "hashlibrary.json"
+HASHLIBRARY_TTL_SECONDS = 7 * 24 * 60 * 60
+HASHLIBRARY_URL = "https://retroachievements.org/dorequest.php?r=hashlibrary"
+
+
+def _get_cache_dir() -> str:
+	base_dir = getattr(decky_plugin, "DECKY_PLUGIN_RUNTIME_DIR", None) or decky_plugin.DECKY_PLUGIN_SETTINGS_DIR
+	cache_dir = os.path.join(base_dir, CACHE_DIR_NAME)
+	os.makedirs(os.path.join(cache_dir, GAMES_DIR_NAME), exist_ok=True)
+	return cache_dir
+
+
+def _atomic_write_json(path: str, data: Any, indent: Optional[str] = None) -> None:
+	parent = os.path.dirname(path)
+	if parent:
+		os.makedirs(parent, exist_ok=True)
+	tmp_path = f"{path}.tmp.{os.getpid()}.{time.time_ns()}"
+	try:
+		with open(tmp_path, "w", encoding="utf-8") as f:
+			if indent is not None:
+				json.dump(data, f, indent=indent)
+			else:
+				json.dump(data, f, separators=(",", ":"))
+		os.replace(tmp_path, path)
+	except Exception:
+		try:
+			if os.path.exists(tmp_path):
+				os.remove(tmp_path)
+		except Exception:
+			pass
+		raise
+
+
+def _parse_hashlibrary_payload(raw_text: str) -> Optional[Dict[str, int]]:
+	parsed = json.loads(raw_text)
+	if not isinstance(parsed, dict):
+		return None
+	md5list = None
+	for key, value in parsed.items():
+		if isinstance(key, str) and key.lower() == "md5list" and isinstance(value, dict):
+			md5list = value
+			break
+	if md5list is None:
+		return None
+	normalized: Dict[str, int] = {}
+	for md5, game_id in md5list.items():
+		if not isinstance(md5, str) or game_id is None:
+			continue
+		try:
+			normalized[md5.lower()] = int(game_id)
+		except (TypeError, ValueError):
+			continue
+	return normalized
+
+
+def _download_hashlibrary_sync(user_agent: str) -> Optional[Dict[str, int]]:
+	ua = user_agent or "Emuchievements (+https://github.com/EmuDeck/Emuchievements)"
+	try:
+		req = urllib.request.Request(HASHLIBRARY_URL, headers={"User-Agent": ua})
+		with urllib.request.urlopen(req, timeout=30) as resp:
+			if getattr(resp, "status", 200) == 200:
+				raw_text = resp.read().decode("utf-8", errors="replace")
+				parsed = _parse_hashlibrary_payload(raw_text)
+				if parsed:
+					return parsed
+	except Exception as e:
+		logger.warning(f"urllib hashlibrary download failed, falling back to curl: {e}")
+
+	try:
+		clean_env = os.environ.copy()
+		clean_env["LD_LIBRARY_PATH"] = ""
+		result = subprocess.run(
+			["curl", "-fsSL", "--max-time", "30", "-A", ua, HASHLIBRARY_URL],
+			env=clean_env,
+			capture_output=True,
+			text=True,
+			check=True,
+		)
+		parsed = _parse_hashlibrary_payload(result.stdout)
+		if parsed:
+			return parsed
+	except Exception as e:
+		logger.warning(f"curl hashlibrary download failed: {e}")
+
+	return None
 
 
 def _is_console_folder_path(path: str) -> bool:
@@ -166,6 +265,9 @@ class Plugin:
 	packet_size: int = 1000
 	length: int = 0
 	buffer: str = ""
+	_hashlibrary: Optional[Dict[str, int]] = None
+	_hashlibrary_fetched_at: float = 0.0
+
 	async def start_write_config(self, length, packet_size = 1000) -> None:
 		Plugin.buffer = ""
 		Plugin.length = length
@@ -177,8 +279,11 @@ class Plugin:
 			Plugin.length = 0
 			config = json.loads(Plugin.buffer)
 			Plugin.buffer = ""
-			with open(os.path.join(decky_plugin.DECKY_PLUGIN_SETTINGS_DIR, "settings.json"), "w") as f:
-				json.dump(config, f, indent="\t")
+			_atomic_write_json(
+				os.path.join(decky_plugin.DECKY_PLUGIN_SETTINGS_DIR, "settings.json"),
+				config,
+				indent="\t"
+			)
 
 	async def start_read_config(self, packet_size = 1000) -> int:
 		Plugin.buffer = ""
@@ -250,6 +355,182 @@ class Plugin:
 		return is_console
 
 	
+	async def get_cache_index(self) -> Optional[dict]:
+		try:
+			index_path = os.path.join(_get_cache_dir(), CACHE_INDEX_FILE)
+			if not os.path.isfile(index_path):
+				logger.info(f"Achievement cache index not found at {index_path}")
+				return None
+			with open(index_path, "r", encoding="utf-8") as f:
+				data = json.load(f)
+			if not isinstance(data, dict):
+				return None
+			apps_count = len(data.get("apps", {})) if isinstance(data.get("apps"), dict) else 0
+			logger.info(f"Loaded achievement cache index ({apps_count} apps) from {index_path}")
+			return data
+		except Exception as e:
+			logger.error(f"Error reading achievement cache index: {e}")
+			return None
+
+	async def save_cache_index(self, index_data: dict) -> bool:
+		try:
+			index_path = os.path.join(_get_cache_dir(), CACHE_INDEX_FILE)
+			_atomic_write_json(index_path, index_data)
+			apps_count = len(index_data.get("apps", {})) if isinstance(index_data.get("apps"), dict) else 0
+			logger.info(f"Saved achievement cache index ({apps_count} apps) to {index_path}")
+			return True
+		except Exception as e:
+			logger.error(f"Error saving achievement cache index: {e}")
+			return False
+
+	async def get_cached_game(self, game_id: int) -> Optional[dict]:
+		try:
+			gid = int(game_id)
+			if gid <= 0:
+				return None
+			game_path = os.path.join(_get_cache_dir(), GAMES_DIR_NAME, f"{gid}.json")
+			if not os.path.isfile(game_path):
+				return None
+			with open(game_path, "r", encoding="utf-8") as f:
+				data = json.load(f)
+			return data if isinstance(data, dict) else None
+		except Exception as e:
+			logger.error(f"Error reading cached game {game_id}: {e}")
+			return None
+
+	async def save_cached_game(self, game_id: int, game_data: dict) -> bool:
+		try:
+			gid = int(game_id)
+			if gid <= 0:
+				return False
+			game_path = os.path.join(_get_cache_dir(), GAMES_DIR_NAME, f"{gid}.json")
+			_atomic_write_json(game_path, game_data)
+			logger.debug(f"Saved cached game {gid} to {game_path}")
+			return True
+		except Exception as e:
+			logger.error(f"Error saving cached game {game_id}: {e}")
+			return False
+
+	async def delete_cached_game(self, game_id: int) -> bool:
+		try:
+			gid = int(game_id)
+			if gid <= 0:
+				return False
+			game_path = os.path.join(_get_cache_dir(), GAMES_DIR_NAME, f"{gid}.json")
+			if os.path.isfile(game_path):
+				os.remove(game_path)
+				logger.debug(f"Deleted cached game {gid}")
+			return True
+		except Exception as e:
+			logger.error(f"Error deleting cached game {game_id}: {e}")
+			return False
+
+	async def clear_achievement_cache(self, keep_hashlibrary: bool = False) -> bool:
+		try:
+			cache_dir = _get_cache_dir()
+			index_path = os.path.join(cache_dir, CACHE_INDEX_FILE)
+			if os.path.isfile(index_path):
+				os.remove(index_path)
+
+			games_dir = os.path.join(cache_dir, GAMES_DIR_NAME)
+			if os.path.isdir(games_dir):
+				shutil.rmtree(games_dir, ignore_errors=True)
+				os.makedirs(games_dir, exist_ok=True)
+
+			if not keep_hashlibrary:
+				hashlib_path = os.path.join(cache_dir, HASHLIBRARY_FILE)
+				if os.path.isfile(hashlib_path):
+					os.remove(hashlib_path)
+				Plugin._hashlibrary = None
+				Plugin._hashlibrary_fetched_at = 0.0
+
+			logger.info(f"Cleared achievement cache (keep_hashlibrary={keep_hashlibrary})")
+			return True
+		except Exception as e:
+			logger.error(f"Error clearing achievement cache: {e}")
+			return False
+
+	async def ensure_hashlibrary(self, force: bool = False, user_agent: str = "") -> dict:
+		now = time.time()
+		if not force and Plugin._hashlibrary is not None and (now - Plugin._hashlibrary_fetched_at) < HASHLIBRARY_TTL_SECONDS:
+			logger.info(f"Using in-memory hashlibrary ({len(Plugin._hashlibrary)} hashes)")
+			return {"ok": True, "source": "memory", "count": len(Plugin._hashlibrary)}
+
+		hashlib_path = os.path.join(_get_cache_dir(), HASHLIBRARY_FILE)
+		if not force and os.path.isfile(hashlib_path):
+			try:
+				with open(hashlib_path, "r", encoding="utf-8") as f:
+					cached = json.load(f)
+				fetched_at = float(cached.get("fetched_at", 0)) if isinstance(cached, dict) else 0.0
+				md5list = cached.get("md5list") if isinstance(cached, dict) else None
+				if isinstance(md5list, dict) and len(md5list) > 0 and (now - fetched_at) < HASHLIBRARY_TTL_SECONDS:
+					Plugin._hashlibrary = md5list
+					Plugin._hashlibrary_fetched_at = fetched_at
+					logger.info(f"Loaded hashlibrary from disk cache ({len(md5list)} hashes, age={int(now - fetched_at)}s)")
+					return {"ok": True, "source": "disk", "count": len(md5list)}
+			except Exception as e:
+				logger.warning(f"Failed loading cached hashlibrary from disk: {e}")
+
+		logger.info(f"Downloading hashlibrary from RetroAchievements (force={force})")
+		loop = asyncio.get_running_loop()
+		downloaded = await loop.run_in_executor(None, _download_hashlibrary_sync, user_agent)
+		if downloaded:
+			Plugin._hashlibrary = downloaded
+			Plugin._hashlibrary_fetched_at = now
+			try:
+				_atomic_write_json(hashlib_path, {"fetched_at": now, "md5list": downloaded})
+			except Exception as e:
+				logger.warning(f"Failed writing hashlibrary cache to disk: {e}")
+			logger.info(f"Downloaded and cached hashlibrary ({len(downloaded)} hashes)")
+			return {"ok": True, "source": "network", "count": len(downloaded)}
+
+		# Fallback to stale disk cache if download failed
+		if os.path.isfile(hashlib_path):
+			try:
+				with open(hashlib_path, "r", encoding="utf-8") as f:
+					cached = json.load(f)
+				md5list = cached.get("md5list") if isinstance(cached, dict) else None
+				if isinstance(md5list, dict) and len(md5list) > 0:
+					Plugin._hashlibrary = md5list
+					Plugin._hashlibrary_fetched_at = float(cached.get("fetched_at", 0))
+					logger.warning(f"Using stale disk hashlibrary ({len(md5list)} hashes) after download failure")
+					return {"ok": True, "source": "stale_disk", "count": len(md5list)}
+			except Exception as e:
+				logger.warning(f"Failed loading stale disk hashlibrary: {e}")
+
+		return {"ok": False, "source": "none", "count": 0, "error": "Failed to load hashlibrary"}
+
+	async def lookup_hash(self, md5: str) -> Optional[int]:
+		if not md5:
+			return None
+		if Plugin._hashlibrary is None:
+			hashlib_path = os.path.join(_get_cache_dir(), HASHLIBRARY_FILE)
+			if os.path.isfile(hashlib_path):
+				try:
+					with open(hashlib_path, "r", encoding="utf-8") as f:
+						cached = json.load(f)
+					md5list = cached.get("md5list") if isinstance(cached, dict) else None
+					if isinstance(md5list, dict):
+						Plugin._hashlibrary = md5list
+						Plugin._hashlibrary_fetched_at = float(cached.get("fetched_at", 0))
+				except Exception as e:
+					logger.warning(f"Error loading hashlibrary in lookup_hash: {e}")
+		if Plugin._hashlibrary is None:
+			return None
+		return Plugin._hashlibrary.get(md5.lower())
+
+	async def lookup_game_id_hash(self, game_id: int) -> Optional[str]:
+		try:
+			gid = int(game_id)
+		except (TypeError, ValueError):
+			return None
+		if Plugin._hashlibrary is None:
+			return None
+		for md5, mapped_id in Plugin._hashlibrary.items():
+			if mapped_id == gid:
+				return md5
+		return None
+
 	async def log_frontend(self, level: str, message: str) -> None:
 		if level == "error":
 			logger.error(f"[frontend] {message}")
@@ -313,6 +594,10 @@ class Plugin:
 	# Asyncio-compatible long-running code, executed in a task when the plugin is loaded
 	async def _main(self):
 		await Plugin._log_tool_versions(self)
+		try:
+			logger.info(f"Achievement cache dir: {_get_cache_dir()}")
+		except Exception as e:
+			logger.error(f"Could not initialize achievement cache dir: {e}")
 		if not os.path.exists(os.path.join(decky_plugin.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")):
 			with open(os.path.join(decky_plugin.DECKY_PLUGIN_SETTINGS_DIR, "settings.json"), "w") as f:
 				json.dump({

@@ -23,7 +23,6 @@ import
 	SteamAppAchievement,
 	SteamAppOverview
 } from "./SteamTypes";
-import { checkOnlineStatus, waitForOnline } from "./steam-utils";
 import { EventBus, MountManager } from "./System";
 import { patchAppPage } from "./RoutePatches";
 import { getTranslateFunc } from "./useTranslations";
@@ -641,8 +640,7 @@ export default definePlugin(function ()
 					} else
 					{
 						untrackRunningAppDetails(update.unAppID);
-						state.managers.achievementManager.clearRuntimeCacheForAppId(update.unAppID);
-						state.managers.achievementManager.fetchAchievements(update.unAppID);
+						void state.managers.achievementManager.refreshSingleApp(update.unAppID);
 					}
 				}
 			});
@@ -662,14 +660,7 @@ export default definePlugin(function ()
 	mountManager.addMount({
 		mount: async function (): Promise<void>
 		{
-			if (await checkOnlineStatus())
-			{
-				await state.init();
-			} else
-			{
-				await waitForOnline();
-				await state.init();
-			}
+			await state.init();
 		},
 		unMount: async function (): Promise<void>
 		{

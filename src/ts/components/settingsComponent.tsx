@@ -69,7 +69,7 @@ const Markdown: FC<MarkdownProps> = (props) =>
 const GeneralSettings: VFC = () =>
 {
 	const t = useTranslations();
-	const { settings } = useEmuchievementsState();
+	const { settings, managers, fullRescan, loadingData } = useEmuchievementsState();
 	return (<div style={{
 		marginTop: '40px',
 		height: 'calc( 100% - 40px )',
@@ -104,9 +104,23 @@ const GeneralSettings: VFC = () =>
 					onChange={async (checked) => {
 						settings.general.show_achieved_state_prefixes = checked;
 						await settings.writeSettings();
+						managers.achievementManager.reprocessLoadedAchievements();
 					}}
 					description={t('settingsShowAchievementsPrefixesDescription')}
 				/>
+			</PanelSectionRow>
+
+			<PanelSectionRow>
+				<ButtonItem
+					layout="below"
+					disabled={loadingData.globalLoading}
+					description={t("fullRescanDescription")}
+					onClick={() => {
+						void fullRescan();
+					}}
+				>
+					{t("fullRescan")}
+				</ButtonItem>
 			</PanelSectionRow>
 		</PanelSection>
 	</div>);
@@ -243,6 +257,7 @@ const CustomIdsOverrides: VFC = () => {
 
 	const save = async () => {
 		const appsToAdd = tableRows.filter((row) => row.appId);
+		const modifiedAppIds: number[] = [];
 
 		for (const app of appsToAdd) {
 			const { appId, retroAchievementAppId } = app;
@@ -252,12 +267,16 @@ const CustomIdsOverrides: VFC = () => {
 			}
 
 			const appIdAsNumber = Number.parseInt(appId, 10);
+			const prevGameId = emuchievementsState.settings.data.cache.custom_ids_overrides[appIdAsNumber]?.retro_achivement_game_id ?? null;
 
 			if (!retroAchievementAppId) {
 				emuchievementsState.settings.data.cache.custom_ids_overrides[appIdAsNumber] = {
 					...emuchievementsState.settings.data.cache.custom_ids_overrides[appIdAsNumber],
 					retro_achivement_game_id: null,
 					hash: null,
+				}
+				if (prevGameId !== null) {
+					modifiedAppIds.push(appIdAsNumber);
 				}
 
 				continue;
@@ -271,17 +290,26 @@ const CustomIdsOverrides: VFC = () => {
 					retro_achivement_game_id: null,
 					hash: null,
 				}
+				if (prevGameId !== null) {
+					modifiedAppIds.push(appIdAsNumber);
+				}
 
 				continue
 			}
 
 			emuchievementsState.settings.data.cache.custom_ids_overrides[appIdAsNumber] = {
 				...emuchievementsState.settings.data.cache.custom_ids_overrides[appIdAsNumber],
-				retro_achivement_game_id: Number.parseInt(retroAchievementAppId),
+				retro_achivement_game_id: retroAchievementAppIdAsNumber,
 			};
+			if (prevGameId !== retroAchievementAppIdAsNumber) {
+				modifiedAppIds.push(appIdAsNumber);
+			}
 		}
 
 		await emuchievementsState.settings.writeSettings();
+		if (modifiedAppIds.length > 0) {
+			await emuchievementsState.managers.achievementManager.applyCustomOverridesUpdates(modifiedAppIds);
+		}
 	}
 
 	const addRow = () => {
