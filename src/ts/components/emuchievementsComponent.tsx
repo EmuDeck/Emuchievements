@@ -8,22 +8,18 @@ import
 	ProgressBar
 } from "@decky/ui";
 import { useEmuchievementsState } from "../hooks/achievementsContext";
-import { FaCog, FaSync, FaTrash } from "react-icons/fa";
+import { FaArrowLeft, FaCog, FaSync, FaTrash } from "react-icons/fa";
 import { useTranslations } from "../useTranslations";
 import React from "react";
 import { StyledButtonItem } from "./styleWrapper";
+import { SettingsComponent } from "./settingsComponent";
 
-export const SettingsButton: VFC = () =>
+export const SettingsButton: VFC<{ onOpen: () => void }> = ({ onOpen }) =>
 {
 	const t = useTranslations();
 
 	return (
-		<StyledButtonItem onClick={() =>
-		{
-			Navigation.CloseSideMenus();
-			Navigation.Navigate("/emuchievements/settings");
-		}}
-		>
+		<StyledButtonItem onClick={onOpen}>
 			<FaCog />
 			{t("settings")}
 		</StyledButtonItem>
@@ -168,12 +164,32 @@ export const GameList: VFC = () =>
 export const EmuchievementsComponent: VFC = () =>
 {
 	const { loadingData } = useEmuchievementsState();
+	const [showSettings, setShowSettings] = useState(false);
+
+	// Settings are shown inside the side panel: pages registered through routerHook
+	// rendered blank after Steam's UI update.
+	if (showSettings)
+	{
+		return (
+			<>
+				<PanelSection>
+					<PanelSectionRow>
+						<StyledButtonItem onClick={() => setShowSettings(false)}>
+							<FaArrowLeft />
+							Back
+						</StyledButtonItem>
+					</PanelSectionRow>
+				</PanelSection>
+				<SettingsComponent />
+			</>
+		);
+	}
 
 	return (
 		loadingData.globalLoading ?
 			<PanelSection>
 				<PanelSectionRow>
-					<SettingsButton />
+					<SettingsButton onOpen={() => setShowSettings(true)} />
 				</PanelSectionRow>
 				<PanelSectionRow>
 					<LoadingProgressBar />
@@ -181,7 +197,7 @@ export const EmuchievementsComponent: VFC = () =>
 			</PanelSection> : (loadingData.errored ?
 				<PanelSection>
 					<PanelSectionRow>
-						<SettingsButton />
+						<SettingsButton onOpen={() => setShowSettings(true)} />
 					</PanelSectionRow>
 					<PanelSectionRow>
 						<RefreshButton />
@@ -195,7 +211,7 @@ export const EmuchievementsComponent: VFC = () =>
 				</PanelSection> :
 				<PanelSection>
 					<PanelSectionRow>
-						<SettingsButton />
+						<SettingsButton onOpen={() => setShowSettings(true)} />
 					</PanelSectionRow>
 					<PanelSectionRow>
 						<RefreshButton />

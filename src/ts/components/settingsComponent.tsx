@@ -348,14 +348,8 @@ const CustomIdsOverrides: VFC = () => {
 
 export const SettingsComponent: VFC = () =>
 {
-	const t = useTranslations();
-	// Plain stacked page: Steam's SidebarNavigation component is located by pattern-matching
-	// Steam internals and rendered a blank page after Steam's UI update.
 	return (
-		<div style={{ marginTop: "40px", paddingBottom: "60px" }}>
-			<div style={{ fontSize: "22px", fontWeight: "bold", padding: "8px 16px" }}>
-				{t("settingsTitle")}
-			</div>
+		<div style={{ paddingBottom: "20px" }}>
 			<GeneralSettings />
 			<RetroAchievementsSettings />
 			<CustomIdsOverrides />
