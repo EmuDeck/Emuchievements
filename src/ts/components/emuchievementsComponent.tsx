@@ -148,7 +148,7 @@ export const GameList: VFC = () =>
 						</div>
 						<div style={{ display: "flex", alignItems: "center", gap: "8px", width: "100%" }}>
 							<div style={{ flex: 1, minWidth: 0 }}>
-								<ProgressBar nProgress={achievements.percentage} />
+								<ProgressBar focusable={false} nProgress={achievements.percentage} />
 							</div>
 							<div style={{ flexShrink: 0, fontSize: "12px", opacity: 0.8 }}>
 								{`${achievements.achieved}/${achievements.total}`}
