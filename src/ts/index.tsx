@@ -145,10 +145,6 @@ function findQueryClients(): QueryClientLike[]
 const flog = (level: "info" | "warn" | "error", message: string) =>
 	call<[string, string], void>("log_frontend", level, message).catch(() => {});
 
-// Hooks that touch Steam's state while a non-Steam game is running (launch/resume).
-// Disabled: they were suspected of breaking the running-game entry and Resume.
-const ENABLE_RUNNING_APP_HOOKS = false;
-
 const QUERY_CACHE_FRESH_OFFSET_MS = 30 * 24 * 60 * 60 * 1000;
 
 interface Hook
@@ -504,7 +500,7 @@ export default definePlugin(function ()
 
 	function trackRunningAppDetails(appid: number)
 	{
-		if (!ENABLE_RUNNING_APP_HOOKS || !appid || typeof appDetailsStore?.RegisterForAppData !== "function")
+		if (!appid || typeof appDetailsStore?.RegisterForAppData !== "function")
 		{
 			return;
 		}
@@ -550,7 +546,7 @@ export default definePlugin(function ()
 	mountManager.addPatchMount({
 		patch(): Patch
 		{
-			if (!ENABLE_RUNNING_APP_HOOKS || typeof (Router as any)?.BIsStreamingRemotePlayTogetherGame !== "function")
+			if (typeof (Router as any)?.BIsStreamingRemotePlayTogetherGame !== "function")
 			{
 				return { unpatch() {} } as Patch;
 			}
@@ -626,10 +622,6 @@ export default definePlugin(function ()
 				{
 					if (update.bRunning)
 					{
-						if (!ENABLE_RUNNING_APP_HOOKS)
-						{
-							return;
-						}
 						trackRunningAppDetails(update.unAppID);
 						const cached = state.managers.achievementManager.getCachedAchievements(update.unAppID);
 						if (cached)
