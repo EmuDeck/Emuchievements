@@ -1,1 +1,259 @@
+name: CI Build & Test Artifact
 
+on:
+  push:
+    branches-ignore:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Build frontend
+        run: pnpm build
+
+      - name: Build backend
+        run: |
+          mkdir -p backend/out
+          docker build -t emuchievements-backend backend/
+          docker run --rm \
+            -v "${{ github.workspace }}/backend:/backend" \
+            -v "${{ github.workspace }}:/plugin" \
+            emuchievements-backend
+
+      - name: Verify shared library dependencies inside SteamOS container
+        run: |
+          docker run --rm --entrypoint /bin/bash \
+            -v "${{ github.workspace }}/backend:/backend" \
+            emuchievements-backend -c '
+              set -e
+              echo "=== ldd /backend/out/hash ==="
+              ldd /backend/out/hash
+              if ldd /backend/out/hash | grep -q "not found"; then
+                echo "Missing shared libraries!"
+                exit 1
+              fi
+            '
+
+      - name: Install chdman for CHD smoke tests
+        run: sudo apt-get update && sudo apt-get install -y mame-tools
+
+      - name: Run backend hasher & Python smoke tests
+        run: |
+          mkdir -p "${{ runner.temp }}/smoke"
+          python3 - <<'PY'
+          import hashlib, os, shutil, struct, subprocess, sys, types, zipfile, zlib
+
+          SMOKE_HOST = os.path.abspath(os.environ["RUNNER_TEMP"] + "/smoke")
+          BACKEND_HOST = os.path.abspath("backend")
+
+          def run_hash(*args):
+              mapped = [a.replace(SMOKE_HOST, "/smoke") if isinstance(a, str) else a for a in args]
+              cmd = [
+                  "docker", "run", "--rm", "--entrypoint", "/backend/out/hash",
+                  "-v", f"{BACKEND_HOST}:/backend:ro",
+                  "-v", f"{SMOKE_HOST}:/smoke",
+                  "emuchievements-backend",
+                  *mapped,
+              ]
+              res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+              return [l.strip() for l in res.stdout.splitlines() if l.strip()]
+
+          # 1. Verify --extensions
+          exts = set(run_hash("--extensions"))
+          for req in ["chd", "cso", "iso", "gcm", "rvz", "neo", "wad", "pbp", "m3u", "zip", "7z"]:
+              assert req in exts, f"Missing expected extension: {req}"
+          print(f"[OK] --extensions returned {len(exts)} extensions")
+
+          # 2. Synthetic PSP ISO + CISO v1 (.cso) + chdman createdvd (.chd) + .m3u
+          def iso_dir_record(name: bytes, lba: int, size: int, is_dir: bool) -> bytes:
+              rec_len = 33 + len(name) + (1 if len(name) % 2 == 0 else 0)
+              rec = bytearray(rec_len)
+              rec[0] = rec_len
+              struct.pack_into("<I", rec, 2, lba)
+              struct.pack_into(">I", rec, 6, lba)
+              struct.pack_into("<I", rec, 10, size)
+              struct.pack_into(">I", rec, 14, size)
+              rec[25] = 0x02 if is_dir else 0x00
+              rec[32] = len(name)
+              rec[33:33 + len(name)] = name
+              return bytes(rec)
+
+          def build_psp_iso(param_sfo: bytes, eboot_bin: bytes) -> bytes:
+              SECTOR = 2048
+              num_sectors = 32
+              img = bytearray(SECTOR * num_sectors)
+
+              # Sector 16: ISO-9660 Primary Volume Descriptor
+              pvd = bytearray(SECTOR)
+              pvd[0] = 1
+              pvd[1:6] = b"CD001"
+              pvd[6] = 1
+              struct.pack_into("<H", pvd, 128, SECTOR)
+              struct.pack_into(">H", pvd, 130, SECTOR)
+              root_rec = iso_dir_record(b"\x00", 18, SECTOR, True)
+              pvd[156:156 + len(root_rec)] = root_rec
+              img[16 * SECTOR:17 * SECTOR] = pvd
+
+              # Sector 18: Root dir -> PSP_GAME (sector 19)
+              root_dir = iso_dir_record(b"PSP_GAME", 19, SECTOR, True)
+              img[18 * SECTOR:18 * SECTOR + len(root_dir)] = root_dir
+
+              # Sector 19: PSP_GAME dir -> PARAM.SFO (sector 21), SYSDIR (sector 20)
+              psp_dir = (
+                  iso_dir_record(b"PARAM.SFO;1", 21, len(param_sfo), False)
+                  + iso_dir_record(b"SYSDIR", 20, SECTOR, True)
+              )
+              img[19 * SECTOR:19 * SECTOR + len(psp_dir)] = psp_dir
+
+              # Sector 20: SYSDIR dir -> EBOOT.BIN (sector 22)
+              sys_dir = iso_dir_record(b"EBOOT.BIN;1", 22, len(eboot_bin), False)
+              img[20 * SECTOR:20 * SECTOR + len(sys_dir)] = sys_dir
+
+              # Sector 21: PARAM.SFO, Sector 22: EBOOT.BIN
+              img[21 * SECTOR:21 * SECTOR + len(param_sfo)] = param_sfo
+              img[22 * SECTOR:22 * SECTOR + len(eboot_bin)] = eboot_bin
+              return bytes(img)
+
+          def build_cso_v1(iso_data: bytes, align: int = 2) -> bytes:
+              block_size = 2048
+              total_blocks = len(iso_data) // block_size
+              align_bytes = 1 << align
+              header = struct.pack("<4sIQIBB2s", b"CISO", 24, len(iso_data), block_size, 1, align, b"\x00\x00")
+              data_start = 24 + (total_blocks + 1) * 4
+              pad0 = (align_bytes - (data_start % align_bytes)) % align_bytes
+              pos = data_start + pad0
+              indices = []
+              chunks = [b"\x00" * pad0]
+
+              for i in range(total_blocks):
+                  blk = iso_data[i * block_size:(i + 1) * block_size]
+                  # Mix uncompressed (even sectors) and raw-deflate compressed (odd sectors)
+                  if i % 2 == 0:
+                      indices.append((pos >> align) | 0x80000000)
+                      payload = blk
+                  else:
+                      indices.append(pos >> align)
+                      comp = zlib.compressobj(level=6, wbits=-15)
+                      payload = comp.compress(blk) + comp.flush()
+                  rem = len(payload) % align_bytes
+                  if rem:
+                      payload += b"\x00" * (align_bytes - rem)
+                  chunks.append(payload)
+                  pos += len(payload)
+
+              indices.append(pos >> align)
+              index_table = struct.pack(f"<{len(indices)}I", *indices)
+              return header + index_table + b"".join(chunks)
+
+          tmp = SMOKE_HOST
+          try:
+              param_sfo = b"\x00PSF\x01\x01\x00\x00" + b"TEST_PSP_PARAM_SFO_PAYLOAD_1234567890" * 2
+              eboot_bin = b"~PSP" + bytes(range(256)) * 12  # spans >1 sector (3076 bytes)
+              expected_psp_md5 = hashlib.md5(param_sfo + eboot_bin).hexdigest()
+
+              iso_data = build_psp_iso(param_sfo, eboot_bin)
+              iso_path = os.path.join(tmp, "test_psp.iso")
+              cso_path = os.path.join(tmp, "test_psp.cso")
+              chd_zstd_path = os.path.join(tmp, "test_psp_dvd.chd")
+              m3u_cso_path = os.path.join(tmp, "test_psp_cso.m3u")
+              m3u_chd_path = os.path.join(tmp, "test_psp_chd.m3u")
+
+              with open(iso_path, "wb") as f:
+                  f.write(iso_data)
+              with open(cso_path, "wb") as f:
+                  f.write(build_cso_v1(iso_data, align=2))
+              with open(m3u_cso_path, "w") as f:
+                  f.write("# PSP playlist\ntest_psp.cso\n")
+              with open(m3u_chd_path, "w") as f:
+                  f.write("test_psp_dvd.chd\n")
+
+              subprocess.run(
+                  ["chdman", "createdvd", "-i", iso_path, "-o", chd_zstd_path, "-c", "zstd"],
+                  check=True,
+              )
+
+              assert expected_psp_md5 in run_hash(iso_path), f"PSP ISO failed: {run_hash(iso_path)}"
+              assert run_hash("--console", "41", iso_path) == [expected_psp_md5]
+              assert run_hash(cso_path) == [expected_psp_md5], f"PSP CSO failed: {run_hash(cso_path)}"
+              assert run_hash("--console", "41", cso_path) == [expected_psp_md5]
+              assert run_hash(m3u_cso_path) == [expected_psp_md5], f"M3U->CSO failed: {run_hash(m3u_cso_path)}"
+              assert expected_psp_md5 in run_hash(chd_zstd_path), f"DVD Zstd CHD failed: {run_hash(chd_zstd_path)}"
+              assert run_hash("--console", "41", chd_zstd_path) == [expected_psp_md5]
+              assert expected_psp_md5 in run_hash(m3u_chd_path), f"M3U->CHD failed: {run_hash(m3u_chd_path)}"
+              print(f"[OK] PSP ISO / CSO / DVD-Zstd-CHD / M3U all matched {expected_psp_md5}")
+
+              # 3. Zip extraction picks ROM over leading readme.txt
+              nes_rom = b"NES\x1a\x01\x00\x00\x00" + b"\x00" * 8 + (b"\xEA" * 16384)
+              nes_path = os.path.join(tmp, "game.nes")
+              zip_path = os.path.join(tmp, "game.zip")
+              with open(nes_path, "wb") as f:
+                  f.write(nes_rom)
+              with zipfile.ZipFile(zip_path, "w") as zf:
+                  zf.writestr("00_readme.txt", "This readme appears first in the archive.")
+                  zf.writestr("subdir/game.nes", nes_rom)
+              nes_hash = run_hash(nes_path)
+              zip_hash = run_hash(zip_path)
+              assert nes_hash and zip_hash == nes_hash, f"Zip extraction mismatch: {zip_hash} != {nes_hash}"
+              print(f"[OK] Zip primary ROM selection passed ({nes_hash[0]})")
+
+              # 4. Python helpers check
+              dp = types.ModuleType("decky_plugin")
+              dp.DECKY_PLUGIN_SETTINGS_DIR = tmp
+              dp.DECKY_PLUGIN_DIR = tmp
+              dp.DECKY_HOME = tmp
+              sys.modules["decky_plugin"] = dp
+              sys.path.insert(0, os.path.abspath("src/py"))
+              import main as py_main
+              assert py_main._infer_console_id("/roms/psp/game.chd", "") == 41
+              assert py_main._infer_console_id("/roms/psp/game.cso", "") is None
+              assert py_main._infer_console_id("/roms/ps2/game.chd", "") == 21
+              assert py_main._infer_console_id("/roms/gc/game.iso", "") == 16
+              assert py_main._infer_console_id("/roms/gc/game.rvz", "") is None
+              assert py_main._entries_look_like_console_rom(["readme.txt", "game.neo"]) is True
+              print("[OK] Python bridge helper tests passed")
+          finally:
+              shutil.rmtree(tmp, ignore_errors=True)
+          PY
+
+      - name: Package test zip
+        run: |
+          mkdir -p /tmp/EmuPkg/Emuchievements/dist
+          mkdir -p /tmp/EmuPkg/Emuchievements/backend
+          cp dist/index.js              /tmp/EmuPkg/Emuchievements/dist/index.js
+          cp src/py/main.py             /tmp/EmuPkg/Emuchievements/main.py
+          cp plugin.json                /tmp/EmuPkg/Emuchievements/plugin.json
+          cp package.json               /tmp/EmuPkg/Emuchievements/package.json
+          cp backend/out/hash           /tmp/EmuPkg/Emuchievements/backend/hash
+          chmod +x /tmp/EmuPkg/Emuchievements/backend/hash
+          cd /tmp/EmuPkg
+          zip -r "${{ github.workspace }}/Emuchievements.zip" Emuchievements/
+
+      - name: Upload test plugin zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Emuchievements-test-build
+          path: Emuchievements.zip
+          retention-days: 14

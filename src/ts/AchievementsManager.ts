@@ -13,11 +13,49 @@ import { AllAchievements, GlobalAchievements } from "./SteamTypes";
 import { Promise } from "bluebird";
 import { format, getTranslateFunc } from "./useTranslations";
 import throttledQueue from "throttled-queue";
-import { CacheData, CustomIdsOverrides } from "./settings";
+import { CacheData, CustomIdsOverrides, HASHER_CACHE_VERSION } from "./settings";
 import { GameInfoAndUserProgress as Game, GetGameInfoAndUserProgressResponse as GameRaw, GetUserProgressResponse } from "@retroachievements/api";
 
-const romRegex =
-	'(\\/([^/"])+)+(?!\\.AppImage)(\\.zip|\\.7z|\\.iso|\\.bin|\\.chd|\\.cue|\\.img|\\.a26|\\.lnx|\\.ngp|\\.ngc|\\.elf|\\.n64|\\.ndd|\\.u1|\\.v64|\\.z64|\\.nds|\\.dmg|\\.gbc|\\.gba|\\.gb|\\.ciso|\\.cso|\\.rom|\\.nes|\\.fds|\\.unif|\\.unf|\\.32x|\\.cdi|\\.gdi|\\.m3u|\\.gg|\\.gen|\\.smd|\\.sms|\\.ecm|\\.mds|\\.pbp|\\.dump|\\.gz|\\.mdf|\\.mrg|\\.prx|\\.bs|\\.fig|\\.sfc|\\.smc|\\.swx|\\.pc2|\\.wsc|\\.ws|\\.md|\\.gcm|\\.gcz|\\.rvz|\\.wad|\\.wia|\\.wbfs)';
+const DEFAULT_ROM_EXTENSIONS = [
+	"zip", "7z", "iso", "bin", "chd", "cue", "img", "a26", "a52", "a78", "lnx", "jag",
+	"ngp", "ngc", "elf", "n64", "ndd", "u1", "v64", "z64", "nds", "dmg", "gbc", "gba",
+	"gb", "ciso", "cso", "rom", "nes", "fds", "unif", "unf", "32x", "cdi", "gdi", "m3u",
+	"gg", "gen", "smd", "sms", "sg", "ecm", "mds", "pbp", "dump", "gz", "mdf", "mrg",
+	"prx", "bs", "fig", "sfc", "smc", "swc", "swx", "pc2", "pce", "sgx", "wsc", "ws",
+	"md", "gcm", "gcz", "rvz", "wad", "wia", "wbfs", "neo", "col", "int", "vec", "sv",
+	"chf", "vb", "min", "d64", "d88", "dsk", "tap", "tzx", "pzx", "scl", "trd", "csw",
+	"cas", "mx1", "mx2", "ri", "woz", "nib", "arduboy", "hex", "tic", "wasm", "uze",
+	"83p", "83g", "dosz", "3ds", "3dsx", "cia", "cci", "cxi", "cart", "fd", "k7", "m5",
+	"m7", "sap", "pgm", "tvc", "2d",
+];
+
+function escapeRegexLiteral(value: string): string
+{
+	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function buildRomRegex(extensions: string[]): RegExp
+{
+	const normalized = Array.from(
+		new Set(
+			extensions
+				.map((ext) => ext.trim().replace(/^\.+/, "").toLowerCase())
+				.filter((ext) => ext.length > 0)
+		)
+	).sort((a, b) => b.length - a.length);
+
+	const list = normalized.length > 0 ? normalized : DEFAULT_ROM_EXTENSIONS;
+	const alts = list.map(escapeRegexLiteral).join("|");
+	return new RegExp(`(\\/([^/"])+)+(?!\\.AppImage)(\\.(?:${alts}))(?=["'\\s]|$)`, "i");
+}
+
+interface HashRomResult
+{
+	hashes: string[];
+	hinted: boolean;
+	unavailable?: boolean;
+	timed_out?: boolean;
+}
 
 const ARCHIVE_ROM_REGEX = /\.(zip|7z)$/i;
 
@@ -355,6 +393,12 @@ export class AchievementManager implements Manager
 
 	private hashLibraryPromise: Promise<boolean> | null = null;
 
+	private romRegex: RegExp = buildRomRegex(DEFAULT_ROM_EXTENSIONS);
+
+	private romRegexLoaded = false;
+
+	private romRegexPromise: Promise<RegExp> | null = null;
+
 	private inFlightLoads = new Map<number, Promise<FetchedAchievements | undefined>>();
 
 	private backgroundRefreshInFlight = new Set<number>();
@@ -456,6 +500,7 @@ export class AchievementManager implements Manager
 
 		this.ids = {};
 		this.customIdsOverrides = {};
+		this.cache.hasher_version = HASHER_CACHE_VERSION;
 		this.cacheIndex = createEmptyCacheIndex(this.state.settings.retroachievements.username || "");
 		this.hashLibraryLoaded = false;
 		this.fallbackHashes = null;
@@ -489,7 +534,11 @@ export class AchievementManager implements Manager
 	public async loadCache()
 	{
 		await this.state.settings.readSettings();
-		this.cache = this.state.settings.cache ?? { ids: {}, custom_ids_overrides: {} };
+		this.cache = this.state.settings.cache ?? {
+			ids: {},
+			custom_ids_overrides: {},
+			hasher_version: HASHER_CACHE_VERSION,
+		};
 		if (!this.cache.ids)
 		{
 			this.cache.ids = {};
@@ -497,6 +546,99 @@ export class AchievementManager implements Manager
 		if (!this.cache.custom_ids_overrides)
 		{
 			this.cache.custom_ids_overrides = {};
+		}
+
+		// One-time migration when upgrading the backend hasher: clear previously
+		// unmatched (null) entries so newly supported formats (.cso, createdvd .chd,
+		// .gcm, etc.) are automatically re-scanned while preserving all matched games
+		// and manual overrides.
+		const prevHasherVersion = this.cache.hasher_version ?? 1;
+		if (prevHasherVersion < HASHER_CACHE_VERSION)
+		{
+			let cleared = 0;
+			for (const [appIdStr, gameId] of Object.entries(this.cache.ids))
+			{
+				const appId = Number.parseInt(appIdStr, 10);
+				if (!Number.isFinite(appId))
+				{
+					continue;
+				}
+				const override = this.cache.custom_ids_overrides[appId];
+				const hasValidOverride =
+					typeof override?.retro_achivement_game_id === "number" &&
+					override.retro_achivement_game_id > 0;
+
+				if (gameId === null && !hasValidOverride)
+				{
+					delete this.cache.ids[appId];
+					if (override && override.retro_achivement_game_id === null)
+					{
+						delete this.cache.custom_ids_overrides[appId];
+					}
+					cleared++;
+				}
+			}
+			for (const [appIdStr, override] of Object.entries(this.cache.custom_ids_overrides))
+			{
+				const appId = Number.parseInt(appIdStr, 10);
+				if (!Number.isFinite(appId))
+				{
+					continue;
+				}
+				if (override && override.retro_achivement_game_id === null)
+				{
+					delete this.cache.custom_ids_overrides[appId];
+					if (this.cache.ids[appId] === null)
+					{
+						delete this.cache.ids[appId];
+					}
+					cleared++;
+				}
+			}
+			this.cache.hasher_version = HASHER_CACHE_VERSION;
+			await this.saveCache();
+			flog(
+				"info",
+				`Hasher cache migrated (v${prevHasherVersion} -> v${HASHER_CACHE_VERSION}): cleared ${cleared} previously unmatched entries for automatic rescan`
+			);
+		}
+	}
+
+	private async ensureRomRegex(): Promise<RegExp>
+	{
+		if (this.romRegexLoaded)
+		{
+			return this.romRegex;
+		}
+		if (this.romRegexPromise)
+		{
+			return this.romRegexPromise;
+		}
+		this.romRegexPromise = (async (): Promise<RegExp> =>
+		{
+			try
+			{
+				const exts = await call<[], string[]>("get_supported_extensions");
+				if (Array.isArray(exts) && exts.length > 0)
+				{
+					this.romRegex = buildRomRegex(exts);
+					flog("info", `Built dynamic ROM regex from ${exts.length} backend extensions`);
+				}
+			} catch (e: any)
+			{
+				flog("warn", `Could not fetch backend extensions; using default list (${e?.message ?? String(e)})`);
+			} finally
+			{
+				this.romRegexLoaded = true;
+			}
+			return this.romRegex;
+		})();
+		try
+		{
+			return await this.romRegexPromise;
+		} finally
+		{
+			this.romRegexPromise = null;
 		}
 	}
 
@@ -692,7 +834,8 @@ export class AchievementManager implements Manager
 
 		const launchCommand = `${shortcut.strShortcutExe} ${shortcut.strShortcutLaunchOptions}`;
 		this.logger.debug(`${app_id} launchCommand: `, launchCommand);
-		const rom = launchCommand?.match(new RegExp(romRegex, "i"))?.[0];
+		const romPattern = await this.ensureRomRegex();
+		const rom = launchCommand?.match(romPattern)?.[0];
 		this.logger.debug(`${app_id} rom: `, rom);
 
 		if (!rom)
@@ -702,19 +845,11 @@ export class AchievementManager implements Manager
 			return { gameId: null, hash: "", dirty };
 		}
 
-		if (!this.customIdsOverrides[app_id])
-		{
-			this.ids[app_id] = null;
-			this.customIdsOverrides[app_id] = {
-				name: shortcut.strDisplayName,
-				retro_achivement_game_id: null,
-			};
-		}
-
 		await this.ensureHashLibrary(false);
 
 		let md5 = "";
 		let gameId: number | undefined = undefined;
+		let romUnavailable = false;
 
 		if (shouldTryArcadeHash(rom, launchCommand))
 		{
@@ -738,12 +873,67 @@ export class AchievementManager implements Manager
 
 		if (!gameId)
 		{
-			md5 = await call<[string], string>("hash", rom);
-			this.logger.debug(`${app_id} md5: `, md5);
-			if (md5)
+			const checkedHashes = new Set<string>();
+			const tryCandidates = async (candidates: string[]): Promise<void> =>
 			{
-				gameId = await this.lookupHash(md5);
+				for (const candidate of candidates)
+				{
+					if (!candidate || checkedHashes.has(candidate))
+					{
+						continue;
+					}
+					checkedHashes.add(candidate);
+					if (!md5)
+					{
+						md5 = candidate;
+					}
+					const foundId = await this.lookupHash(candidate);
+					if (foundId)
+					{
+						md5 = candidate;
+						gameId = foundId;
+						return;
+					}
+				}
+			};
+
+			const hintedRes = await call<[string, string, boolean], HashRomResult>("hash_rom", rom, launchCommand, true);
+			this.logger.debug(`${app_id} hash_rom (hinted=${hintedRes?.hinted}, unavailable=${hintedRes?.unavailable}): `, hintedRes?.hashes);
+			if (hintedRes?.unavailable)
+			{
+				romUnavailable = true;
+			} else
+			{
+				await tryCandidates(hintedRes?.hashes ?? []);
+
+				// If a console hint did not yield a known RA game, retry with full auto-iteration
+				if (!gameId && hintedRes?.hinted)
+				{
+					const fallbackRes = await call<[string, string, boolean], HashRomResult>("hash_rom", rom, launchCommand, false);
+					this.logger.debug(`${app_id} hash_rom fallback candidates: `, fallbackRes?.hashes);
+					if (fallbackRes?.unavailable)
+					{
+						romUnavailable = true;
+					} else
+					{
+						await tryCandidates(fallbackRes?.hashes ?? []);
+					}
+				}
 			}
+		}
+
+		if (romUnavailable)
+		{
+			flog("warn", `Skipping cache update for app ${app_id} ("${shortcut.strDisplayName}"): ROM not accessible at ${rom}`);
+			return { gameId: null, hash: "", dirty: false };
+		}
+
+		if (!this.customIdsOverrides[app_id])
+		{
+			this.customIdsOverrides[app_id] = {
+				name: shortcut.strDisplayName,
+				retro_achivement_game_id: null,
+			};
 		}
 
 		if (!md5 || !gameId)
@@ -752,6 +942,7 @@ export class AchievementManager implements Manager
 			return { gameId: null, hash: md5 || "", dirty: true };
 		}
 
+		flog("info", `Matched app ${app_id} ("${shortcut.strDisplayName}") -> RA game ${gameId} (md5=${md5})`);
 		this.ids[app_id] = gameId;
 		this.customIdsOverrides[app_id].name = shortcut.strDisplayName;
 		this.customIdsOverrides[app_id].retro_achivement_game_id = gameId;

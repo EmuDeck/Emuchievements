@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -41,7 +42,7 @@ CONSOLE_FOLDERS = {
 	"gamegear", "gg", "sg1000", "sg-1000", "sega32x", "32x", "segacd", "megacd",
 	"saturn", "dreamcast", "dc",
 	# Sony
-	"psx", "ps1", "playstation", "ps2", "playstation2", "psp", "psvita", "vita",
+	"psx", "ps1", "playstation", "ps2", "playstation2", "ps3", "playstation3", "psp", "psvita", "vita",
 	# NEC / Hudson
 	"pcengine", "pce", "tg16", "turbografx16", "pcenginecd", "pcecd", "tg-cd",
 	"supergrafx", "sgx", "pcfx",
@@ -82,11 +83,73 @@ CONSOLE_ROM_EXTENSIONS = {
 	# Bandai
 	".ws", ".wsc",
 	# Other consoles, discs & home computers
-	".col", ".int", ".vec", ".sv", ".chf", ".pbp", ".cso", ".ciso",
+	".col", ".int", ".vec", ".sv", ".chf", ".pbp", ".cso", ".zso", ".ciso",
 	".iso", ".cue", ".chd", ".m3u", ".d64", ".dsk", ".tap", ".tzx",
 	".pzx", ".scl", ".trd", ".cas", ".mx1", ".mx2", ".woz", ".nib",
-	".d88", ".arduboy", ".tic", ".wasm", ".uze", ".83p", ".83g", ".dosz",
+	".d88", ".arduboy", ".tic", ".wasm", ".uze", ".83p", ".83g", ".dosz", ".neo",
 }
+
+# Unambiguous RetroAchievements console IDs (matching rcheevos include/rc_consoles.h)
+# used as fast-path hints for multi-console extensions (.chd, .iso, .cue, .bin, .m3u).
+CONSOLE_CORE_HINTS = {
+	"ppsspp": 41,               # RC_CONSOLE_PSP
+	"pcsx2": 21,                # RC_CONSOLE_PLAYSTATION_2
+	"lrps2": 21,                # RC_CONSOLE_PLAYSTATION_2
+	"swanstation": 12,          # RC_CONSOLE_PLAYSTATION
+	"beetle_psx": 12,           # RC_CONSOLE_PLAYSTATION
+	"beetle_psx_hw": 12,        # RC_CONSOLE_PLAYSTATION
+	"mednafen_psx": 12,         # RC_CONSOLE_PLAYSTATION
+	"mednafen_psx_hw": 12,      # RC_CONSOLE_PLAYSTATION
+	"pcsx_rearmed": 12,         # RC_CONSOLE_PLAYSTATION
+	"flycast": 40,              # RC_CONSOLE_DREAMCAST
+	"kronos": 39,               # RC_CONSOLE_SATURN
+	"yabause": 39,              # RC_CONSOLE_SATURN
+	"yabasanshiro": 39,         # RC_CONSOLE_SATURN
+	"beetle_saturn": 39,        # RC_CONSOLE_SATURN
+	"mednafen_saturn": 39,      # RC_CONSOLE_SATURN
+	"beetle_pcfx": 49,          # RC_CONSOLE_PCFX
+	"mednafen_pcfx": 49,        # RC_CONSOLE_PCFX
+	"neocd": 56,                # RC_CONSOLE_NEO_GEO_CD
+	"opera": 43,                # RC_CONSOLE_3DO
+}
+
+CONSOLE_FOLDER_HINTS = {
+	"psp": 41,                  # RC_CONSOLE_PSP
+	"ps2": 21,                  # RC_CONSOLE_PLAYSTATION_2
+	"playstation2": 21,         # RC_CONSOLE_PLAYSTATION_2
+	"psx": 12,                  # RC_CONSOLE_PLAYSTATION
+	"ps1": 12,                  # RC_CONSOLE_PLAYSTATION
+	"playstation": 12,          # RC_CONSOLE_PLAYSTATION
+	"ps3": 82,                  # RC_CONSOLE_PLAYSTATION_3
+	"playstation3": 82,         # RC_CONSOLE_PLAYSTATION_3
+	"gc": 16,                   # RC_CONSOLE_GAMECUBE
+	"gamecube": 16,             # RC_CONSOLE_GAMECUBE
+	"wii": 19,                  # RC_CONSOLE_WII
+	"dreamcast": 40,            # RC_CONSOLE_DREAMCAST
+	"dc": 40,                   # RC_CONSOLE_DREAMCAST
+	"saturn": 39,               # RC_CONSOLE_SATURN
+	"segacd": 9,                # RC_CONSOLE_SEGA_CD
+	"megacd": 9,                # RC_CONSOLE_SEGA_CD
+	"pcenginecd": 76,           # RC_CONSOLE_PC_ENGINE_CD
+	"pcecd": 76,                # RC_CONSOLE_PC_ENGINE_CD
+	"tg-cd": 76,                # RC_CONSOLE_PC_ENGINE_CD
+	"pcfx": 49,                 # RC_CONSOLE_PCFX
+	"neogeocd": 56,             # RC_CONSOLE_NEO_GEO_CD
+	"neocd": 56,                # RC_CONSOLE_NEO_GEO_CD
+	"3do": 43,                  # RC_CONSOLE_3DO
+	"atarijaguarcd": 77,        # RC_CONSOLE_ATARI_JAGUAR_CD
+	"jaguarcd": 77,             # RC_CONSOLE_ATARI_JAGUAR_CD
+}
+
+LIBRETRO_CORE_RE = re.compile(r"([a-z0-9_-]+)_libretro", re.IGNORECASE)
+
+# Only hint console IDs for genuinely multi-console formats.
+# Single-console / container-dispatched formats (.cso, .rvz, .gcz, .wbfs, .wia,
+# .ciso, .gcm, .pbp, carts) already dispatch directly without needing a hint.
+MULTI_CONSOLE_EXTENSIONS = {".chd", ".iso", ".cue", ".bin", ".m3u"}
+DOLPHIN_EXTENSIONS = {".rvz", ".gcz", ".wbfs", ".wia", ".ciso"}
+HASH_TIMEOUT_SECONDS = 30
+DOLPHIN_HASH_TIMEOUT_SECONDS = 250
 
 DISC_DESCRIPTOR_EXTENSIONS = {".cue", ".gdi", ".m3u"}
 
@@ -186,11 +249,11 @@ def _download_hashlibrary_sync(user_agent: str) -> Optional[Dict[str, int]]:
 	return None
 
 
-def _is_console_folder_path(path: str) -> bool:
+def _path_folder_candidates(path: str) -> List[str]:
 	normalized = path.replace("\\", "/").rstrip("/")
 	parts = [p for p in normalized.split("/") if p]
 	if len(parts) < 2:
-		return False
+		return []
 
 	candidates = [parts[-2].lower()]
 
@@ -198,10 +261,80 @@ def _is_console_folder_path(path: str) -> bool:
 	parent_parts = [p.lower() for p in parts[:-1]]
 	for idx in range(len(parent_parts) - 1, -1, -1):
 		if parent_parts[idx] == "roms" and idx + 1 < len(parent_parts):
-			candidates.append(parent_parts[idx + 1])
+			folder = parent_parts[idx + 1]
+			if folder not in candidates:
+				candidates.append(folder)
 			break
 
-	return any(folder in CONSOLE_FOLDERS for folder in candidates)
+	return candidates
+
+
+def _is_console_folder_path(path: str) -> bool:
+	return any(folder in CONSOLE_FOLDERS for folder in _path_folder_candidates(path))
+
+
+def _infer_console_id(path: str, launch_command: str = "") -> Optional[int]:
+	ext = os.path.splitext(path)[1].lower()
+	if ext not in MULTI_CONSOLE_EXTENSIONS:
+		return None
+
+	if launch_command:
+		core_match = LIBRETRO_CORE_RE.search(launch_command)
+		if core_match:
+			core_id = CONSOLE_CORE_HINTS.get(core_match.group(1).lower())
+			if core_id is not None:
+				return core_id
+
+	for folder in _path_folder_candidates(path):
+		folder_id = CONSOLE_FOLDER_HINTS.get(folder)
+		if folder_id is not None:
+			return folder_id
+
+	return None
+
+
+def _run_hash_binary_sync(hash_bin: str, path: str, console_id: Optional[int] = None, timeout: int = HASH_TIMEOUT_SECONDS) -> List[str]:
+	# Fix PyInstaller Library Issue as Per: https://github.com/xXJSONDeruloXx/Decky-Framegen/
+	clean_env = os.environ.copy()
+	clean_env["LD_LIBRARY_PATH"] = ""
+
+	cmd = [hash_bin]
+	if console_id is not None and console_id > 0:
+		cmd.extend(["--console", str(console_id)])
+	cmd.append(path)
+
+	result = subprocess.run(
+		cmd,
+		env=clean_env,
+		capture_output=True,
+		text=True,
+		check=True,
+		timeout=timeout,
+	)
+	hashes: List[str] = []
+	for line in result.stdout.splitlines():
+		h = line.strip().lower()
+		if len(h) == 32 and h not in hashes:
+			hashes.append(h)
+	return hashes
+
+
+def _get_supported_extensions_sync(hash_bin: str) -> List[str]:
+	clean_env = os.environ.copy()
+	clean_env["LD_LIBRARY_PATH"] = ""
+	result = subprocess.run(
+		[hash_bin, "--extensions"],
+		env=clean_env,
+		capture_output=True,
+		text=True,
+		check=True,
+	)
+	exts: List[str] = []
+	for line in result.stdout.splitlines():
+		ext = line.strip().lstrip(".").lower()
+		if ext and ext not in exts:
+			exts.append(ext)
+	return exts
 
 
 def _compute_arcade_hash(path: str) -> str:
@@ -267,6 +400,8 @@ class Plugin:
 	buffer: str = ""
 	_hashlibrary: Optional[Dict[str, int]] = None
 	_hashlibrary_fetched_at: float = 0.0
+	_supported_extensions: Optional[List[str]] = None
+	_dolphin_semaphore: Optional[asyncio.Semaphore] = None
 
 	async def start_write_config(self, length, packet_size = 1000) -> None:
 		Plugin.buffer = ""
@@ -304,41 +439,68 @@ class Plugin:
 			Plugin.buffer = ""
 			return config
 
+	async def get_supported_extensions(self) -> List[str]:
+		if Plugin._supported_extensions is not None:
+			return Plugin._supported_extensions
+		try:
+			hash_bin = os.path.join(decky_plugin.DECKY_PLUGIN_DIR, "backend", "hash")
+			loop = asyncio.get_running_loop()
+			exts = await loop.run_in_executor(None, _get_supported_extensions_sync, hash_bin)
+			if exts:
+				Plugin._supported_extensions = exts
+				logger.info(f"Loaded {len(exts)} supported extensions from backend hasher")
+				return exts
+		except Exception as e:
+			logger.warning(f"Could not query supported extensions from backend hasher: {e}")
+		return []
+
 	async def hash(self, path: str) -> str:
-		# lib = ctypes.CDLL(f"{helpers.get_homebrew_path(helpers.get_home_path(helpers.get_user()))}/plugins/{plugin}/bin/Emuchievements.so")
-		# hash = lib.hash
-		# hash.argtypes = [ctypes.c_char_p]
-		# hash.restype = ctypes.c_char_p
-		# return hash(path.encode('utf-8'))
-
-		# return os.popen(
-		# 	f"'{os.path.join(decky_plugin.DECKY_PLUGIN_DIR, 'bin', 'hash')}' \"{path}\"").read().strip()
-
 		logger.debug(f"Hashing ROM: {path}")
 		try:
-			# Fix PyInstaller Library Issue as Per: https://github.com/xXJSONDeruloXx/Decky-Framegen/
-			clean_env = os.environ.copy()
-			clean_env["LD_LIBRARY_PATH"] = ""
-
 			hash_bin = os.path.join(decky_plugin.DECKY_PLUGIN_DIR, "backend", "hash")
-
-			cmd = [hash_bin, path]
-
-			result = subprocess.run(
-				cmd,
-				env=clean_env,
-				capture_output=True,
-				text=True,
-				check=True
-			)
-			hash_result = result.stdout.strip()
+			loop = asyncio.get_running_loop()
+			hashes = await loop.run_in_executor(None, _run_hash_binary_sync, hash_bin, path, None)
+			hash_result = hashes[0] if hashes else ""
 			logger.debug(f"Hash result for {path}: {hash_result}")
 			return hash_result
 		except subprocess.CalledProcessError as e:
 			logger.error(f"Error hashing ROM {path}: exit {e.returncode}, stderr: {e.stderr.strip()}")
+			return ""
 		except Exception as e:
 			logger.error(f"Error hashing ROM {path}: {e}")
 			raise
+
+	async def hash_rom(self, path: str, launch_command: str = "", use_hint: bool = True) -> dict:
+		if not os.path.isfile(path):
+			logger.warning(f"ROM file not accessible (drive unmounted or moved?): {path}")
+			return {"hashes": [], "hinted": False, "unavailable": True}
+
+		ext = os.path.splitext(path)[1].lower()
+		is_dolphin = ext in DOLPHIN_EXTENSIONS
+		timeout = DOLPHIN_HASH_TIMEOUT_SECONDS if is_dolphin else HASH_TIMEOUT_SECONDS
+		console_id = _infer_console_id(path, launch_command) if use_hint else None
+		logger.debug(f"Hashing ROM: {path} (console_hint={console_id})")
+		try:
+			hash_bin = os.path.join(decky_plugin.DECKY_PLUGIN_DIR, "backend", "hash")
+			loop = asyncio.get_running_loop()
+			if is_dolphin:
+				if Plugin._dolphin_semaphore is None:
+					Plugin._dolphin_semaphore = asyncio.Semaphore(1)
+				async with Plugin._dolphin_semaphore:
+					hashes = await loop.run_in_executor(None, _run_hash_binary_sync, hash_bin, path, console_id, timeout)
+			else:
+				hashes = await loop.run_in_executor(None, _run_hash_binary_sync, hash_bin, path, console_id, timeout)
+			logger.debug(f"Hash candidates for {path} (hint={console_id}): {hashes}")
+			return {"hashes": hashes, "hinted": console_id is not None, "unavailable": False}
+		except subprocess.TimeoutExpired:
+			logger.warning(f"Timed out hashing ROM after {timeout}s: {path}")
+			return {"hashes": [], "hinted": False, "unavailable": False, "timed_out": True}
+		except subprocess.CalledProcessError as e:
+			logger.error(f"Error hashing ROM {path}: exit {e.returncode}, stderr: {e.stderr.strip()}")
+			return {"hashes": [], "hinted": console_id is not None, "unavailable": False}
+		except Exception as e:
+			logger.error(f"Error hashing ROM {path}: {e}")
+			return {"hashes": [], "hinted": console_id is not None, "unavailable": False}
 
 	async def hash_arcade(self, path: str) -> str:
 		arcade_hash = _compute_arcade_hash(path)
@@ -559,6 +721,13 @@ class Plugin:
 	async def _log_tool_versions(self):
 		hash_bin = os.path.join(decky_plugin.DECKY_PLUGIN_DIR, "backend", "hash")
 		logger.info(f"Hash binary: {hash_bin} (exists: {os.path.exists(hash_bin)})")
+		if os.path.exists(hash_bin):
+			exts = await Plugin.get_supported_extensions(self)
+			logger.info(f"Backend hasher supported extensions: {len(exts)}")
+
+		native_dolphin = shutil.which("dolphin-tool")
+		if native_dolphin:
+			logger.info(f"Native dolphin-tool: {native_dolphin}")
 
 		flatpak = Plugin._find_flatpak(self)
 		if not flatpak:

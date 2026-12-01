@@ -1,6 +1,6 @@
-//
-// Created by witherking25 on 1/10/23.
-//
-
 #pragma once
+
+#include <rc_hash.h>
+
+void rc_hash_get_chd_cdreader(struct rc_hash_cdreader* cdreader);
 void rc_hash_init_chd_cdreader();

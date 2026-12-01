@@ -1,17 +1,19 @@
-//
-// Created by witherking25 on 1/10/23.
-//
+#pragma once
 
 #include <cstddef>
 #include <filesystem>
 #include <string>
 #include <vector>
 
-#pragma once
-
 namespace util
 {
-	std::filesystem::path unzip(const std::string &zipPath);
-	std::filesystem::path extract(const std::string &zipPath);
+	struct ExtractedArchive
+	{
+		std::filesystem::path temp_dir;
+		std::filesystem::path primary_file;
+		bool ok = false;
+	};
+
+	ExtractedArchive extract(const std::string &archivePath);
 	std::vector<std::string> list_entries(const std::string &archivePath, bool &ok);
-} // util
+} // namespace util

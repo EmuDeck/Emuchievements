@@ -34,9 +34,12 @@ export type CustomIdsOverrides = {
 	retro_achivement_game_id: number | null,
 }
 
+export const HASHER_CACHE_VERSION = 4;
+
 export type CacheData = {
 	ids: Record<number, number | null>,
 	custom_ids_overrides: Record<number, CustomIdsOverrides>,
+	hasher_version?: number,
 };
 
 export type GeneralData = {
@@ -59,6 +62,7 @@ const DEFAULT_CONFIG: SettingsData = {
 	cache: {
 		ids: {},
 		custom_ids_overrides: {},
+		hasher_version: HASHER_CACHE_VERSION,
 	},
 	general: {
 		game_page: true,

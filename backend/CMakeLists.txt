@@ -5,6 +5,7 @@ set(${PROJECT_NAME}_SOURCE
         src/main.cpp
         src/util.cpp
         src/HashCHD.cpp
+        src/HashCSO.cpp
 )
 
 set(RCHEEVOS_SOURCE
@@ -19,9 +20,12 @@ set(RCHEEVOS_SOURCE
         src/rcheevos/src/rhash/md5.c
 )
 
-
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "disable shared libs" FORCE)
+set(CHDR_WANT_TESTS OFF CACHE BOOL "disable libchdr tests" FORCE)
+set(WITH_SYSTEM_ZLIB OFF CACHE BOOL "use bundled miniz in libchdr" FORCE)
+set(WITH_SYSTEM_ZSTD OFF CACHE BOOL "use bundled zstd in libchdr" FORCE)
 add_subdirectory(${PROJECT_SOURCE_DIR}/src/libchdr)
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "disable libarchive shared libs")
+
 set(ENABLE_TAR OFF CACHE BOOL "disable libarchive tar binary")
 set(ENABLE_CPIO OFF CACHE BOOL "disable libarchive cpio binary")
 set(ENABLE_CAT OFF CACHE BOOL "disable libarchive cat binary")
@@ -44,12 +48,12 @@ add_executable(${PROJECT_NAME}
         ${RCHEEVOS_SOURCE}
 )
 
-target_link_libraries(${PROJECT_NAME} chdr-static archive_static)
+target_link_libraries(${PROJECT_NAME} chdr-static archive_static miniz)
 target_link_options(${PROJECT_NAME} PRIVATE -static-libgcc -static-libstdc++)
 
 target_include_directories(${PROJECT_NAME}
         PRIVATE
         src/rcheevos/include
-        src/miniz
+        src/rcheevos/src/rhash
+        $<TARGET_PROPERTY:miniz,SOURCE_DIR>
 )
-
