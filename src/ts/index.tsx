@@ -12,6 +12,7 @@ import
 } from "@decky/ui";
 import { call, definePlugin, routerHook } from "@decky/api";
 import { FaClipboardCheck } from "react-icons/fa";
+import { Component, ReactNode } from "react";
 import { SettingsComponent } from "./components/settingsComponent";
 import { EmuchievementsComponent } from "./components/emuchievementsComponent";
 import { EmuchievementsState, EmuchievementsStateContextProvider } from "./hooks/achievementsContext";
@@ -145,6 +146,35 @@ function findQueryClients(): QueryClientLike[]
 const flog = (level: "info" | "warn" | "error", message: string) =>
 	call<[string, string], void>("log_frontend", level, message).catch(() => {});
 
+class PageErrorBoundary extends Component<{ name: string; children?: ReactNode }, { error?: Error }>
+{
+	state: { error?: Error } = {};
+
+	static getDerivedStateFromError(error: Error)
+	{
+		return { error };
+	}
+
+	componentDidCatch(error: Error)
+	{
+		flog("error", `${this.props.name} page crashed: ${error?.message}\n${error?.stack ?? ""}`);
+	}
+
+	render()
+	{
+		const { error } = this.state;
+		if (!error)
+		{
+			return this.props.children;
+		}
+		return (
+			<div style={{ marginTop: "40px", padding: "16px", whiteSpace: "pre-wrap", wordBreak: "break-all", fontSize: "12px" }}>
+				{`Emuchievements ${this.props.name} crashed:\n${error.message}\n\n${(error.stack ?? "").slice(0, 700)}`}
+			</div>
+		);
+	}
+}
+
 const QUERY_CACHE_FRESH_OFFSET_MS = 30 * 24 * 60 * 60 * 1000;
 
 interface Hook
@@ -277,15 +307,19 @@ export default definePlugin(function ()
 	logger.debug(Achievements);
 
 	mountManager.addPageMount("/emuchievements/settings", () =>
-		<EmuchievementsStateContextProvider emuchievementsState={state}>
-			<SettingsComponent />
-		</EmuchievementsStateContextProvider>
+		<PageErrorBoundary name="Settings">
+			<EmuchievementsStateContextProvider emuchievementsState={state}>
+				<SettingsComponent />
+			</EmuchievementsStateContextProvider>
+		</PageErrorBoundary>
 	);
 
 	mountManager.addPageMount("/emuchievements/achievements", () =>
-		<EmuchievementsStateContextProvider emuchievementsState={state}>
-			<GameListComponent />
-		</EmuchievementsStateContextProvider>
+		<PageErrorBoundary name="Achievements">
+			<EmuchievementsStateContextProvider emuchievementsState={state}>
+				<GameListComponent />
+			</EmuchievementsStateContextProvider>
+		</PageErrorBoundary>
 	);
 
 	mountManager.addMount({
