@@ -12,7 +12,6 @@ import
 	Field,
 	Focusable,
 	PanelSection, PanelSectionRow,
-	SidebarNavigation,
 	TextField,
 	ToggleField,
 	Navigation,
@@ -71,8 +70,6 @@ const GeneralSettings: VFC = () =>
 	const t = useTranslations();
 	const { settings } = useEmuchievementsState();
 	return (<div style={{
-		marginTop: '40px',
-		height: 'calc( 100% - 40px )',
 	}}>
 		<PanelSection title={t("settingsGeneral")}>
 			<PanelSectionRow>
@@ -136,8 +133,6 @@ const RetroAchievementsSettings: VFC = () =>
 	}, [settings.retroachievements.username, settings.retroachievements.api_key]);
 
 	return (<div style={{
-		marginTop: '40px',
-		height: 'calc( 100% - 40px )',
 	}}>
 		<PanelSection title={t("settingsRetroAchievements")}>
 			<PanelSectionRow>
@@ -295,7 +290,6 @@ const CustomIdsOverrides: VFC = () => {
 
 	return (
 		<div style={{
-			marginTop: '40px',
 			height: 'calc(100% - 40px)',
 		}}>
 			<ButtonItem layout="below" onClick={() => save()}>
@@ -355,18 +349,16 @@ const CustomIdsOverrides: VFC = () => {
 export const SettingsComponent: VFC = () =>
 {
 	const t = useTranslations();
-	return <SidebarNavigation title={t("settingsTitle")} showTitle pages={[
-		{
-			title: t("settingsGeneral"),
-			content: <GeneralSettings />,
-		},
-		{
-			title: t("settingsRetroAchievements"),
-			content: <RetroAchievementsSettings />,
-		},
-		{
-			title: t("settingsCustomIdsOverrides"),
-			content: <CustomIdsOverrides />,
-		}
-	]} />;
+	// Plain stacked page: Steam's SidebarNavigation component is located by pattern-matching
+	// Steam internals and rendered a blank page after Steam's UI update.
+	return (
+		<div style={{ marginTop: "40px", paddingBottom: "60px" }}>
+			<div style={{ fontSize: "22px", fontWeight: "bold", padding: "8px 16px" }}>
+				{t("settingsTitle")}
+			</div>
+			<GeneralSettings />
+			<RetroAchievementsSettings />
+			<CustomIdsOverrides />
+		</div>
+	);
 };
