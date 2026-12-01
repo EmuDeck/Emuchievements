@@ -14,7 +14,7 @@ logging.basicConfig(
 	filemode='w+',
 	force=True
 )
-logger = logging.getLogger()
+logger = decky_plugin.logger
 logger.setLevel(logging.DEBUG)  # can be changed to logging.DEBUG for debugging issues
 
 ARCHIVE_EXTENSIONS = {".zip", ".7z"}
