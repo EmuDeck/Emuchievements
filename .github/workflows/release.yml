@@ -59,6 +59,8 @@ jobs:
           cp src/py/main.py             /tmp/EmuPkg/Emuchievements/main.py
           cp plugin.json                /tmp/EmuPkg/Emuchievements/plugin.json
           cp package.json               /tmp/EmuPkg/Emuchievements/package.json
+          cp LICENSE                    /tmp/EmuPkg/Emuchievements/LICENSE
+          cp THIRD_PARTY_LICENSES.txt   /tmp/EmuPkg/Emuchievements/THIRD_PARTY_LICENSES.txt
           cp backend/out/hash           /tmp/EmuPkg/Emuchievements/backend/hash
           chmod +x /tmp/EmuPkg/Emuchievements/backend/hash
           cd /tmp/EmuPkg

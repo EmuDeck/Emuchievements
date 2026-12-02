@@ -1,26 +1,19 @@
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
-#include <chrono>
-#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <poll.h>
-#include <regex>
 #include <set>
 #include <string>
-#include <sys/wait.h>
-#include <unistd.h>
 #include <unordered_set>
 #include <vector>
 
 #include "HashCHD.h"
 #include "HashCSO.h"
+#include "HashNOD.h"
 #include "rc_consoles.h"
 #include "rc_hash.h"
 #include "rc_hash_internal.h"
@@ -155,242 +148,15 @@ std::vector<std::string> hash_with_rcheevos(const std::filesystem::path &path, u
 	return hashes;
 }
 
-bool run_command_capture(const std::vector<std::string> &args, std::string &output, int &exit_code, int timeout_ms = 25000)
+std::vector<std::string> hash_nod_format(const std::filesystem::path &path, uint32_t console_id)
 {
-	output.clear();
-	exit_code = -1;
-	if (args.empty())
-		return false;
-
-	int pipefd[2];
-	if (pipe(pipefd) != 0)
-		return false;
-
-	pid_t pid = fork();
-	if (pid < 0)
-	{
-		close(pipefd[0]);
-		close(pipefd[1]);
-		return false;
-	}
-
-	if (pid == 0)
-	{
-		setpgid(0, 0);
-		close(pipefd[0]);
-		dup2(pipefd[1], STDOUT_FILENO);
-		close(pipefd[1]);
-
-		int devnull = open("/dev/null", O_WRONLY);
-		if (devnull >= 0)
-		{
-			dup2(devnull, STDERR_FILENO);
-			close(devnull);
-		}
-
-		std::vector<char *> argv;
-		argv.reserve(args.size() + 1);
-		for (const auto &a : args)
-			argv.push_back(const_cast<char *>(a.c_str()));
-		argv.push_back(nullptr);
-
-		execvp(argv[0], argv.data());
-		_exit(127);
-	}
-
-	close(pipefd[1]);
-	int flags = fcntl(pipefd[0], F_GETFL, 0);
-	if (flags >= 0)
-		fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
-
-	auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-	bool timed_out = false;
-	char buf[512];
-
-	for (;;)
-	{
-		auto now = std::chrono::steady_clock::now();
-		if (now >= deadline)
-		{
-			timed_out = true;
-			break;
-		}
-		int remaining = static_cast<int>(
-			std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count()
-		);
-		struct pollfd pfd;
-		pfd.fd = pipefd[0];
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-
-		int pr = poll(&pfd, 1, std::max(1, remaining));
-		if (pr == 0)
-		{
-			timed_out = true;
-			break;
-		}
-		if (pr < 0)
-		{
-			if (errno == EINTR)
-				continue;
-			break;
-		}
-
-		if (pfd.revents & (POLLIN | POLLHUP))
-		{
-			ssize_t n = read(pipefd[0], buf, sizeof(buf));
-			if (n > 0)
-			{
-				output.append(buf, static_cast<size_t>(n));
-			}
-			else if (n == 0)
-			{
-				break;
-			}
-			else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-			{
-				break;
-			}
-		}
-		else if (pfd.revents & (POLLERR | POLLNVAL))
-		{
-			break;
-		}
-	}
-
-	close(pipefd[0]);
-
-	if (timed_out)
-	{
-		/* Terminate the child process group (including flatpak/dolphin-tool) */
-		kill(-pid, SIGKILL);
-		kill(pid, SIGKILL);
-		int status = 0;
-		waitpid(pid, &status, 0);
-		return false;
-	}
-
-	int status = 0;
-	if (waitpid(pid, &status, 0) < 0)
-		return false;
-
-	if (WIFEXITED(status))
-	{
-		exit_code = WEXITSTATUS(status);
-		return true;
-	}
-	return false;
-}
-
-std::string find_executable_in_path(const std::string &name)
-{
-	const char *path_env = getenv("PATH");
-	if (!path_env)
-		return "";
-
-	std::string paths(path_env);
-	size_t start = 0;
-	while (start <= paths.size())
-	{
-		size_t end = paths.find(':', start);
-		std::string dir = (end == std::string::npos) ? paths.substr(start) : paths.substr(start, end - start);
-		if (!dir.empty())
-		{
-			std::filesystem::path candidate = std::filesystem::path(dir) / name;
-			if (access(candidate.c_str(), X_OK) == 0)
-				return candidate.string();
-		}
-		if (end == std::string::npos)
-			break;
-		start = end + 1;
-	}
-	return "";
-}
-
-std::string find_flatpak_binary()
-{
-	static const char *candidates[] = {
-		"/usr/bin/flatpak",
-		"/usr/local/bin/flatpak",
-		"/run/host/usr/bin/flatpak",
-		nullptr
-	};
-	for (int i = 0; candidates[i]; ++i)
-	{
-		if (access(candidates[i], X_OK) == 0)
-			return candidates[i];
-	}
-	return find_executable_in_path("flatpak");
-}
-
-std::vector<std::string> build_dolphin_tool_prefix()
-{
-	/* Prefer native dolphin-tool if available */
-	static const char *native_candidates[] = {
-		"/usr/bin/dolphin-tool",
-		"/usr/local/bin/dolphin-tool",
-		nullptr
-	};
-	for (int i = 0; native_candidates[i]; ++i)
-	{
-		if (access(native_candidates[i], X_OK) == 0)
-			return {native_candidates[i]};
-	}
-
-	std::string path_tool = find_executable_in_path("dolphin-tool");
-	if (!path_tool.empty())
-		return {path_tool};
-
-	/* Fall back to Dolphin / PrimeHack Flatpak */
-	std::string flatpak = find_flatpak_binary();
-	if (flatpak.empty())
-		return {};
-
-	static const char *app_ids[] = {
-		"org.DolphinEmu.dolphin-emu",
-		"io.github.shiiion.primehack",
-		nullptr
-	};
-	for (int i = 0; app_ids[i]; ++i)
-	{
-		std::string out;
-		int code = -1;
-		if (run_command_capture({flatpak, "info", app_ids[i]}, out, code, 10000) && code == 0)
-		{
-			return {flatpak, "run", "--filesystem=host", "--command=dolphin-tool", app_ids[i]};
-		}
-	}
-
+	std::string h = hash_nod_file(path.c_str(), console_id);
+	if (!h.empty())
+		return {std::move(h)};
 	return {};
 }
 
-std::string hash_dolphin_format(const std::filesystem::path &path)
-{
-	auto cmd = build_dolphin_tool_prefix();
-	if (cmd.empty())
-		return "";
-
-	cmd.push_back("verify");
-	cmd.push_back("-a");
-	cmd.push_back("rchash");
-	cmd.push_back("-i");
-	cmd.push_back(path.string());
-
-	std::string output;
-	int exit_code = -1;
-	/* Wii RVZ discs run Dolphin's full-disc VolumeVerifier before rchash (~30-90s on SD cards) */
-	if (!run_command_capture(cmd, output, exit_code, 240000))
-		return "";
-
-	static const std::regex hash_regex("[0-9a-fA-F]{32}");
-	std::smatch match;
-	if (std::regex_search(output, match, hash_regex))
-		return to_lower(match[0].str());
-
-	return "";
-}
-
-bool is_dolphin_compressed_ext(const std::string &ext)
+bool is_nod_container_ext(const std::string &ext)
 {
 	return ext == ".rvz" || ext == ".gcz" || ext == ".wbfs" || ext == ".wia" || ext == ".ciso";
 }
@@ -453,7 +219,7 @@ std::vector<std::string> hash_path(const std::filesystem::path &path, uint32_t c
 		return hash_with_rcheevos(path, console_id);
 	}
 
-	/* M3U playlists pointing to formats that rcheevos cannot open natively (Dolphin compressed, CSO, GCM) */
+	/* M3U playlists pointing to formats that rcheevos cannot open natively (NOD containers, CSO, GCM) */
 	if (ext == ".m3u")
 	{
 		std::filesystem::path first_disc = resolve_first_m3u_entry(path);
@@ -461,7 +227,7 @@ std::vector<std::string> hash_path(const std::filesystem::path &path, uint32_t c
 		if (!first_disc.empty() && std::filesystem::is_regular_file(first_disc, ec))
 		{
 			const std::string first_ext = get_extension_lower(first_disc);
-			if (is_dolphin_compressed_ext(first_ext) || first_ext == ".cso" || first_ext == ".gcm")
+			if (is_nod_container_ext(first_ext) || first_ext == ".cso" || first_ext == ".gcm")
 				return hash_path(first_disc, console_id, depth + 1);
 		}
 	}
@@ -472,25 +238,19 @@ std::vector<std::string> hash_path(const std::filesystem::path &path, uint32_t c
 		return hash_with_rcheevos(path, console_id > 0 ? console_id : static_cast<uint32_t>(RC_CONSOLE_PSP));
 	}
 
-	/* Raw GameCube disc image (.gcm) - hash natively via rcheevos first, fallback to dolphin-tool */
+	/* Raw GameCube disc image (.gcm) - hash natively via rcheevos first, fallback to nod */
 	if (ext == ".gcm")
 	{
 		auto native = hash_with_rcheevos(path, console_id > 0 ? console_id : static_cast<uint32_t>(RC_CONSOLE_GAMECUBE));
 		if (!native.empty())
 			return native;
-		std::string dolphin_hash = hash_dolphin_format(path);
-		if (!dolphin_hash.empty())
-			return {dolphin_hash};
-		return {};
+		return hash_nod_format(path, console_id);
 	}
 
-	/* Dolphin compressed formats */
-	if (is_dolphin_compressed_ext(ext))
+	/* Compressed/container GameCube & Wii formats (.rvz, .wia, .gcz, .wbfs, .ciso) via nod */
+	if (is_nod_container_ext(ext))
 	{
-		std::string dolphin_hash = hash_dolphin_format(path);
-		if (!dolphin_hash.empty())
-			return {dolphin_hash};
-		return {};
+		return hash_nod_format(path, console_id);
 	}
 
 	/* All other formats handled directly by rcheevos (including .chd, .iso, .cue, .gdi, .m3u, .pbp, .wad, .neo, carts) */

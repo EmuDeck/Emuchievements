@@ -147,9 +147,7 @@ LIBRETRO_CORE_RE = re.compile(r"([a-z0-9_-]+)_libretro", re.IGNORECASE)
 # Single-console / container-dispatched formats (.cso, .rvz, .gcz, .wbfs, .wia,
 # .ciso, .gcm, .pbp, carts) already dispatch directly without needing a hint.
 MULTI_CONSOLE_EXTENSIONS = {".chd", ".iso", ".cue", ".bin", ".m3u"}
-DOLPHIN_EXTENSIONS = {".rvz", ".gcz", ".wbfs", ".wia", ".ciso"}
-HASH_TIMEOUT_SECONDS = 30
-DOLPHIN_HASH_TIMEOUT_SECONDS = 250
+HASH_TIMEOUT_SECONDS = 45
 
 DISC_DESCRIPTOR_EXTENSIONS = {".cue", ".gdi", ".m3u"}
 
@@ -293,7 +291,7 @@ def _infer_console_id(path: str, launch_command: str = "") -> Optional[int]:
 	return None
 
 
-def _run_hash_binary_sync(hash_bin: str, path: str, console_id: Optional[int] = None, timeout: int = HASH_TIMEOUT_SECONDS) -> List[str]:
+async def _run_hash_binary_async(hash_bin: str, path: str, console_id: Optional[int] = None) -> List[str]:
 	# Fix PyInstaller Library Issue as Per: https://github.com/xXJSONDeruloXx/Decky-Framegen/
 	clean_env = os.environ.copy()
 	clean_env["LD_LIBRARY_PATH"] = ""
@@ -303,16 +301,29 @@ def _run_hash_binary_sync(hash_bin: str, path: str, console_id: Optional[int] = 
 		cmd.extend(["--console", str(console_id)])
 	cmd.append(path)
 
-	result = subprocess.run(
-		cmd,
+	proc = await asyncio.create_subprocess_exec(
+		*cmd,
 		env=clean_env,
-		capture_output=True,
-		text=True,
-		check=True,
-		timeout=timeout,
+		stdout=asyncio.subprocess.PIPE,
+		stderr=asyncio.subprocess.PIPE,
 	)
+	try:
+		stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=HASH_TIMEOUT_SECONDS)
+	except asyncio.TimeoutError:
+		try:
+			proc.kill()
+		except ProcessLookupError:
+			pass
+		await proc.wait()
+		raise subprocess.TimeoutExpired(cmd, HASH_TIMEOUT_SECONDS)
+
+	stdout = stdout_bytes.decode("utf-8", errors="replace")
+	stderr = stderr_bytes.decode("utf-8", errors="replace")
+	if proc.returncode != 0:
+		raise subprocess.CalledProcessError(proc.returncode or 1, cmd, output=stdout, stderr=stderr)
+
 	hashes: List[str] = []
-	for line in result.stdout.splitlines():
+	for line in stdout.splitlines():
 		h = line.strip().lower()
 		if len(h) == 32 and h not in hashes:
 			hashes.append(h)
@@ -401,7 +412,7 @@ class Plugin:
 	_hashlibrary: Optional[Dict[str, int]] = None
 	_hashlibrary_fetched_at: float = 0.0
 	_supported_extensions: Optional[List[str]] = None
-	_dolphin_semaphore: Optional[asyncio.Semaphore] = None
+	_hash_semaphore: Optional[asyncio.Semaphore] = None
 
 	async def start_write_config(self, length, packet_size = 1000) -> None:
 		Plugin.buffer = ""
@@ -458,13 +469,15 @@ class Plugin:
 		logger.debug(f"Hashing ROM: {path}")
 		try:
 			hash_bin = os.path.join(decky_plugin.DECKY_PLUGIN_DIR, "backend", "hash")
-			loop = asyncio.get_running_loop()
-			hashes = await loop.run_in_executor(None, _run_hash_binary_sync, hash_bin, path, None)
+			if Plugin._hash_semaphore is None:
+				Plugin._hash_semaphore = asyncio.Semaphore(1)
+			async with Plugin._hash_semaphore:
+				hashes = await _run_hash_binary_async(hash_bin, path, None)
 			hash_result = hashes[0] if hashes else ""
 			logger.debug(f"Hash result for {path}: {hash_result}")
 			return hash_result
 		except subprocess.CalledProcessError as e:
-			logger.error(f"Error hashing ROM {path}: exit {e.returncode}, stderr: {e.stderr.strip()}")
+			logger.error(f"Error hashing ROM {path}: exit {e.returncode}, stderr: {(e.stderr or '').strip()}")
 			return ""
 		except Exception as e:
 			logger.error(f"Error hashing ROM {path}: {e}")
@@ -475,28 +488,22 @@ class Plugin:
 			logger.warning(f"ROM file not accessible (drive unmounted or moved?): {path}")
 			return {"hashes": [], "hinted": False, "unavailable": True}
 
-		ext = os.path.splitext(path)[1].lower()
-		is_dolphin = ext in DOLPHIN_EXTENSIONS
-		timeout = DOLPHIN_HASH_TIMEOUT_SECONDS if is_dolphin else HASH_TIMEOUT_SECONDS
 		console_id = _infer_console_id(path, launch_command) if use_hint else None
-		logger.debug(f"Hashing ROM: {path} (console_hint={console_id})")
 		try:
 			hash_bin = os.path.join(decky_plugin.DECKY_PLUGIN_DIR, "backend", "hash")
-			loop = asyncio.get_running_loop()
-			if is_dolphin:
-				if Plugin._dolphin_semaphore is None:
-					Plugin._dolphin_semaphore = asyncio.Semaphore(1)
-				async with Plugin._dolphin_semaphore:
-					hashes = await loop.run_in_executor(None, _run_hash_binary_sync, hash_bin, path, console_id, timeout)
-			else:
-				hashes = await loop.run_in_executor(None, _run_hash_binary_sync, hash_bin, path, console_id, timeout)
+			if Plugin._hash_semaphore is None:
+				Plugin._hash_semaphore = asyncio.Semaphore(1)
+			# Serialize local ROM hashing so microSD/handheld storage doesn't thrash on parallel random seeks
+			async with Plugin._hash_semaphore:
+				logger.debug(f"Hashing ROM: {path} (console_hint={console_id})")
+				hashes = await _run_hash_binary_async(hash_bin, path, console_id)
 			logger.debug(f"Hash candidates for {path} (hint={console_id}): {hashes}")
 			return {"hashes": hashes, "hinted": console_id is not None, "unavailable": False}
 		except subprocess.TimeoutExpired:
-			logger.warning(f"Timed out hashing ROM after {timeout}s: {path}")
+			logger.warning(f"Timed out hashing ROM after {HASH_TIMEOUT_SECONDS}s: {path}")
 			return {"hashes": [], "hinted": False, "unavailable": False, "timed_out": True}
 		except subprocess.CalledProcessError as e:
-			logger.error(f"Error hashing ROM {path}: exit {e.returncode}, stderr: {e.stderr.strip()}")
+			logger.error(f"Error hashing ROM {path}: exit {e.returncode}, stderr: {(e.stderr or '').strip()}")
 			return {"hashes": [], "hinted": console_id is not None, "unavailable": False}
 		except Exception as e:
 			logger.error(f"Error hashing ROM {path}: {e}")
@@ -706,59 +713,12 @@ class Plugin:
 		Plugin.buffer = ""
 		Plugin.packet_size = 1000
 
-	def _find_flatpak(self) -> str:
-		for candidate in ["/usr/bin/flatpak", "/usr/local/bin/flatpak", "/run/host/usr/bin/flatpak"]:
-			if os.path.isfile(candidate):
-				return candidate
-		try:
-			result = subprocess.run(["which", "flatpak"], capture_output=True, text=True)
-			if result.returncode == 0:
-				return result.stdout.strip()
-		except Exception:
-			pass
-		return ""
-
 	async def _log_tool_versions(self):
 		hash_bin = os.path.join(decky_plugin.DECKY_PLUGIN_DIR, "backend", "hash")
 		logger.info(f"Hash binary: {hash_bin} (exists: {os.path.exists(hash_bin)})")
 		if os.path.exists(hash_bin):
 			exts = await Plugin.get_supported_extensions(self)
 			logger.info(f"Backend hasher supported extensions: {len(exts)}")
-
-		native_dolphin = shutil.which("dolphin-tool")
-		if native_dolphin:
-			logger.info(f"Native dolphin-tool: {native_dolphin}")
-
-		flatpak = Plugin._find_flatpak(self)
-		if not flatpak:
-			logger.info("flatpak: not found")
-			return
-
-		logger.info(f"flatpak binary: {flatpak}")
-		deck_user = os.environ.get("SUDO_USER") or os.environ.get("USER") or "deck"
-
-		try:
-			installed = subprocess.run(
-				["sudo", "-u", deck_user, flatpak, "list", "--app", "--columns=application"],
-				capture_output=True, text=True
-			).stdout.splitlines()
-		except Exception as e:
-			logger.debug(f"Could not list flatpaks: {e}")
-			installed = []
-
-		for flatpak_id in ["org.DolphinEmu.dolphin-emu", "io.github.shiiion.primehack"]:
-			if flatpak_id not in installed:
-				logger.info(f"Flatpak {flatpak_id}: not installed")
-				continue
-			try:
-				result = subprocess.run(
-					["sudo", "-u", deck_user, flatpak, "info", flatpak_id],
-					capture_output=True, text=True
-				)
-				version_line = next((l for l in result.stdout.splitlines() if "Version:" in l), None)
-				logger.info(f"Flatpak {flatpak_id}: {version_line.strip() if version_line else 'installed (version unknown)'}")
-			except Exception as e:
-				logger.debug(f"Could not get info for {flatpak_id}: {e}")
 
 	# Asyncio-compatible long-running code, executed in a task when the plugin is loaded
 	async def _main(self):

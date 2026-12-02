@@ -850,6 +850,7 @@ export class AchievementManager implements Manager
 		let md5 = "";
 		let gameId: number | undefined = undefined;
 		let romUnavailable = false;
+		let romTimedOut = false;
 
 		if (shouldTryArcadeHash(rom, launchCommand))
 		{
@@ -898,10 +899,13 @@ export class AchievementManager implements Manager
 			};
 
 			const hintedRes = await call<[string, string, boolean], HashRomResult>("hash_rom", rom, launchCommand, true);
-			this.logger.debug(`${app_id} hash_rom (hinted=${hintedRes?.hinted}, unavailable=${hintedRes?.unavailable}): `, hintedRes?.hashes);
+			this.logger.debug(`${app_id} hash_rom (hinted=${hintedRes?.hinted}, unavailable=${hintedRes?.unavailable}, timed_out=${hintedRes?.timed_out}): `, hintedRes?.hashes);
 			if (hintedRes?.unavailable)
 			{
 				romUnavailable = true;
+			} else if (hintedRes?.timed_out)
+			{
+				romTimedOut = true;
 			} else
 			{
 				await tryCandidates(hintedRes?.hashes ?? []);
@@ -914,6 +918,9 @@ export class AchievementManager implements Manager
 					if (fallbackRes?.unavailable)
 					{
 						romUnavailable = true;
+					} else if (fallbackRes?.timed_out)
+					{
+						romTimedOut = true;
 					} else
 					{
 						await tryCandidates(fallbackRes?.hashes ?? []);
@@ -925,6 +932,12 @@ export class AchievementManager implements Manager
 		if (romUnavailable)
 		{
 			flog("warn", `Skipping cache update for app ${app_id} ("${shortcut.strDisplayName}"): ROM not accessible at ${rom}`);
+			return { gameId: null, hash: "", dirty: false };
+		}
+
+		if (romTimedOut)
+		{
+			flog("warn", `Skipping cache update for app ${app_id} ("${shortcut.strDisplayName}"): ROM hashing timed out at ${rom}`);
 			return { gameId: null, hash: "", dirty: false };
 		}
 

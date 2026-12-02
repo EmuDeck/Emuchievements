@@ -60,6 +60,13 @@ jobs:
       - name: Install chdman for CHD smoke tests
         run: sudo apt-get update && sudo apt-get install -y mame-tools
 
+      - name: Download nodtool for GameCube/Wii RVZ smoke test fixtures
+        run: |
+          mkdir -p "${{ runner.temp }}/smoke"
+          curl -fSL -o "${{ runner.temp }}/smoke/nodtool" \
+            "https://github.com/encounter/nod/releases/download/v2.0.0-alpha.12/nodtool-linux-x86_64"
+          chmod +x "${{ runner.temp }}/smoke/nodtool"
+
       - name: Run backend hasher & Python smoke tests
         run: |
           mkdir -p "${{ runner.temp }}/smoke"
@@ -78,8 +85,11 @@ jobs:
                   "emuchievements-backend",
                   *mapped,
               ]
-              res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+              res = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=30)
               return [l.strip() for l in res.stdout.splitlines() if l.strip()]
+
+          def run_nodtool(*args):
+              subprocess.run([os.path.join(SMOKE_HOST, "nodtool"), *args], check=True, timeout=60)
 
           # 1. Verify --extensions
           exts = set(run_hash("--extensions"))
@@ -219,6 +229,132 @@ jobs:
               assert nes_hash and zip_hash == nes_hash, f"Zip extraction mismatch: {zip_hash} != {nes_hash}"
               print(f"[OK] Zip primary ROM selection passed ({nes_hash[0]})")
 
+              # 3b. Native nod-ffi GameCube & Wii compressed disc smoke tests (no dolphin-tool!)
+              def write_nintendo_partition(buf: bytearray, base: int, shift: int, tag: bytes):
+                  buf[base:base + 6] = tag
+                  dol_off = 0x10000
+                  fst_off = 0x20000
+                  struct.pack_into(">I", buf, base + 0x420, dol_off >> shift)
+                  struct.pack_into(">I", buf, base + 0x424, fst_off >> shift)
+                  struct.pack_into(">I", buf, base + 0x428, 0x10)
+                  struct.pack_into(">I", buf, base + 0x42C, 0x10)
+                  # Apploader header at 0x2440
+                  struct.pack_into(">I", buf, base + 0x2440 + 0x14, 0x100)
+                  struct.pack_into(">I", buf, base + 0x2440 + 0x18, 0x40)
+                  buf[base + 0x2460:base + 0x25A0] = (b"APPLOADER_" + tag) * 20
+                  # main.dol at dol_off: 1 text segment spanning 0x8000 bytes across chunk boundaries
+                  seg_off = 0x10100
+                  seg_len = 0x8000
+                  struct.pack_into(">I", buf, base + dol_off + 0x00, seg_off >> shift)
+                  struct.pack_into(">I", buf, base + dol_off + 0x90, seg_len >> shift)
+                  payload = bytes(((i * 31 + tag[0]) & 0xFF) for i in range(seg_len))
+                  buf[base + seg_off:base + seg_off + seg_len] = payload
+                  # Minimal 1-entry root FST
+                  buf[base + fst_off:base + fst_off + 12] = b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01"
+
+              # GameCube ISO -> RVZ (zstd, lzma, bzip2), WIA, GCZ (deflate), CISO, M3U
+              gc_iso = bytearray(2 * 1024 * 1024)
+              gc_iso[0x1C:0x20] = b"\xC2\x33\x9F\x3D"
+              gc_iso[0x20:0x2C] = b"TEST GC DISC"
+              write_nintendo_partition(gc_iso, 0, 0, b"GALE01")
+              gc_iso_path = os.path.join(tmp, "test_gc.iso")
+              with open(gc_iso_path, "wb") as f:
+                  f.write(gc_iso)
+              gc_expected = run_hash("--console", "16", gc_iso_path)
+              assert len(gc_expected) == 1, f"GC ISO failed: {gc_expected}"
+
+              gc_targets = [
+                  ("test_gc_zstd.rvz", ["-c", "zstd:5"]),
+                  ("test_gc_lzma.rvz", ["-c", "lzma:5"]),
+                  ("test_gc_bz2.rvz", ["-c", "bzip2:5"]),
+                  ("test_gc.wia", ["-c", "zstd:5"]),
+                  ("test_gc.gcz", []),
+                  ("test_gc.ciso", []),
+              ]
+              for fname, extra in gc_targets:
+                  out_p = os.path.join(tmp, fname)
+                  run_nodtool("convert", gc_iso_path, out_p, *extra)
+                  got = run_hash(out_p)
+                  assert got == gc_expected, f"GC {fname} mismatch: {got} != {gc_expected}"
+              gc_m3u = os.path.join(tmp, "test_gc.m3u")
+              with open(gc_m3u, "w") as f:
+                  f.write("test_gc_zstd.rvz\n")
+              assert run_hash(gc_m3u) == gc_expected, f"GC M3U->RVZ mismatch: {run_hash(gc_m3u)}"
+              print(f"[OK] GameCube ISO / RVZ(zstd,lzma,bzip2) / WIA / GCZ / CISO / M3U all matched {gc_expected[0]}", flush=True)
+
+              # Wii ISO (decrypted) -> RVZ (zstd), WBFS, M3U
+              wii_iso = bytearray(4 * 1024 * 1024)
+              wii_iso[0:6] = b"RMCE01"
+              wii_iso[0x18:0x1C] = b"\x5D\x1C\x9E\xA3"
+              wii_iso[0x20:0x2D] = b"TEST WII DISC"
+              wii_iso[0x60] = 1  # no_partition_hashes
+              wii_iso[0x61] = 1  # no_partition_encryption
+              # Partition info table at 0x40000: 1 partition at 0x40020
+              struct.pack_into(">II", wii_iso, 0x40000, 1, 0x40020 >> 2)
+              # Partition 0 entry at 0x40020: offset 0x50000, type 0 (Data)
+              struct.pack_into(">II", wii_iso, 0x40020, 0x50000 >> 2, 0)
+              # Region code at 0x4E000
+              struct.pack_into(">I", wii_iso, 0x4E000, 1)
+              # Partition 0 header at 0x50000 (minimal ticket + TMD + data range; data_offset=0x80000 avoids 0x40000!)
+              struct.pack_into(">I", wii_iso, 0x50000, 0x00010001)  # ticket sig type
+              issuer = b"Root-CA00000001-XS00000003\x00"
+              wii_iso[0x50000 + 0x140:0x50000 + 0x140 + len(issuer)] = issuer
+              wii_iso[0x50000 + 0x1BF:0x50000 + 0x1CF] = bytes(range(1, 17))  # title_key
+              struct.pack_into(">II", wii_iso, 0x50000 + 0x2A4, 0x208, 0x2C0 >> 2)  # tmd size/offset
+              struct.pack_into(">II", wii_iso, 0x50000 + 0x2AC, 0x0, 0x4E0 >> 2)    # cert size/offset
+              struct.pack_into(">I", wii_iso, 0x50000 + 0x2B4, 0x8000 >> 2)         # h3 offset
+              struct.pack_into(">II", wii_iso, 0x50000 + 0x2B8, 0x80000 >> 2, 0x100000 >> 2)  # data offset/size
+              # Minimal TMD at 0x502C0
+              struct.pack_into(">I", wii_iso, 0x502C0, 0x00010001)
+              struct.pack_into(">H", wii_iso, 0x502C0 + 0x1DE, 1)  # num_contents = 1
+              # Populate partition data at both 0x80000 (rcheevos) and 0xD0000 (0x50000 + 0x80000 for nod)
+              write_nintendo_partition(wii_iso, 0x80000, 2, b"RMCE01")
+              write_nintendo_partition(wii_iso, 0xD0000, 2, b"RMCE01")
+              wii_iso[0xD0000 + 0x18:0xD0000 + 0x1C] = b"\x5D\x1C\x9E\xA3"
+              wii_iso_path = os.path.join(tmp, "test_wii.iso")
+              with open(wii_iso_path, "wb") as f:
+                  f.write(wii_iso)
+              wii_expected = run_hash("--console", "19", wii_iso_path)
+              assert len(wii_expected) == 1, f"Wii ISO failed: {wii_expected}"
+
+              for fname, extra in [("test_wii.rvz", ["-c", "zstd:5"]), ("test_wii.wbfs", [])]:
+                  out_p = os.path.join(tmp, fname)
+                  run_nodtool("convert", wii_iso_path, out_p, *extra)
+                  got = run_hash(out_p)
+                  assert got == wii_expected, f"Wii {fname} mismatch: {got} != {wii_expected}"
+              wii_m3u = os.path.join(tmp, "test_wii.m3u")
+              with open(wii_m3u, "w") as f:
+                  f.write("test_wii.rvz\n")
+              assert run_hash(wii_m3u) == wii_expected, f"Wii M3U->RVZ mismatch: {run_hash(wii_m3u)}"
+              print(f"[OK] Wii (decrypted) ISO / RVZ(zstd) / WBFS / M3U all matched {wii_expected[0]}", flush=True)
+
+              # Encrypted Wii ISO -> RVZ (zstd) & WBFS (verifies AES decrypt->RVZ->AES re-encrypt matches raw ISO!)
+              # First normalize through RVZ->ISO so the fixture has valid SHA-1 H0/H1/H2/H3 hashes and AES-128-CBC clusters.
+              wii_enc_seed = bytearray(wii_iso)
+              wii_enc_seed[0x60] = 0  # has partition hashes
+              wii_enc_seed[0x61] = 0  # encrypted partition clusters
+              for cluster in range(32):
+                  base = 0xD0000 + cluster * 0x8000
+                  wii_enc_seed[base + 0x400:base + 0x400 + 64] = bytes(((cluster * 17 + i) & 0xFF) for i in range(64))
+              wii_enc_seed_iso = os.path.join(tmp, "test_wii_seed.iso")
+              wii_enc_seed_rvz = os.path.join(tmp, "test_wii_seed.rvz")
+              wii_enc_iso = os.path.join(tmp, "test_wii_enc.iso")
+              with open(wii_enc_seed_iso, "wb") as f:
+                  f.write(wii_enc_seed)
+              run_nodtool("convert", wii_enc_seed_iso, wii_enc_seed_rvz, "-c", "zstd:5")
+              run_nodtool("convert", wii_enc_seed_rvz, wii_enc_iso)
+
+              wii_enc_expected = run_hash("--console", "19", wii_enc_iso)
+              assert len(wii_enc_expected) == 1 and wii_enc_expected != wii_expected, (
+                  f"Encrypted Wii ISO failed: {wii_enc_expected}"
+              )
+              for fname, extra in [("test_wii_enc.rvz", ["-c", "zstd:5"]), ("test_wii_enc.wbfs", [])]:
+                  out_p = os.path.join(tmp, fname)
+                  run_nodtool("convert", wii_enc_iso, out_p, *extra)
+                  got = run_hash(out_p)
+                  assert got == wii_enc_expected, f"Encrypted Wii {fname} mismatch: {got} != {wii_enc_expected}"
+              print(f"[OK] Wii (encrypted) ISO / RVZ(zstd) / WBFS all matched {wii_enc_expected[0]}", flush=True)
+
               # 4. Python helpers check
               dp = types.ModuleType("decky_plugin")
               dp.DECKY_PLUGIN_SETTINGS_DIR = tmp
@@ -246,6 +382,8 @@ jobs:
           cp src/py/main.py             /tmp/EmuPkg/Emuchievements/main.py
           cp plugin.json                /tmp/EmuPkg/Emuchievements/plugin.json
           cp package.json               /tmp/EmuPkg/Emuchievements/package.json
+          cp LICENSE                    /tmp/EmuPkg/Emuchievements/LICENSE
+          cp THIRD_PARTY_LICENSES.txt   /tmp/EmuPkg/Emuchievements/THIRD_PARTY_LICENSES.txt
           cp backend/out/hash           /tmp/EmuPkg/Emuchievements/backend/hash
           chmod +x /tmp/EmuPkg/Emuchievements/backend/hash
           cd /tmp/EmuPkg

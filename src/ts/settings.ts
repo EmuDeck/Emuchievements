@@ -34,7 +34,7 @@ export type CustomIdsOverrides = {
 	retro_achivement_game_id: number | null,
 }
 
-export const HASHER_CACHE_VERSION = 4;
+export const HASHER_CACHE_VERSION = 5;
 
 export type CacheData = {
 	ids: Record<number, number | null>,
