@@ -1,45 +1,44 @@
 import { SteamAppAchievement } from "./SteamTypes";
 import { GameExtendedAchievementEntityWithUserProgress as Achievement, GameInfoAndUserProgress as Game, GetGameInfoAndUserProgressResponse as GameRaw } from "@retroachievements/api";
 
-function getAchievementTitle(achievement: Achievement, showAchievedStatePrefixes: boolean = true) {
-	let achievementTitle = '';
-
+function getAchievementTitle(achievement: Achievement): string {
 	if (!achievement.title) {
-		return '';
+		return "";
 	}
+
+	const prefixes: string[] = [];
 
 	if (achievement.dateEarnedHardcore) {
-		achievementTitle += "[HARDCORE] ";
-	}
-
-	if (showAchievedStatePrefixes) {
-		if (achievement.dateEarned) {
-			achievementTitle += "[ACHIEVED] ";
-		} else {
-			achievementTitle += "[NOT ACHIEVED] ";
-		}
+		prefixes.push("[HARDCORE]");
 	}
 
 	if (achievement.title.includes("[m]")) {
-		achievementTitle += "[MISSABLE] ";
+		prefixes.push("[MISSABLE]");
 	}
 
-	achievementTitle += achievement.title
-		.replace("[m]", "")
-		// NOTE: Removes spaces between `[HARDCORE][ACHIEVED] [MISSABLE]`
-		.replace(/\]\s\[/g, '][');
+	const cleanTitle = achievement.title.replace(/\[m\]/g, "").trim();
+	const prefixStr = prefixes.length > 0 ? `${prefixes.join("")} ` : "";
 
-	return achievementTitle;
+	const hasPoints = typeof achievement.points === "number" && Number.isFinite(achievement.points);
+	const hasTrueRatio = typeof achievement.trueRatio === "number" && Number.isFinite(achievement.trueRatio);
+	let scoreSuffix = "";
+	if (hasPoints && hasTrueRatio) {
+		scoreSuffix = ` (${achievement.points}) (${achievement.trueRatio})`;
+	} else if (hasPoints) {
+		scoreSuffix = ` (${achievement.points})`;
+	}
+
+	return `${prefixStr}${cleanTitle}${scoreSuffix}`;
 }
 
 function getAchievementImage(achievement: Achievement) {
 	const { badgeName } = achievement;
 
-	if (achievement.dateEarned) {
-		return `https://media.retroachievements.org/Badge/${badgeName ? badgeName : "0"}.png`
+	if (achievement.dateEarned || achievement.dateEarnedHardcore) {
+		return `https://media.retroachievements.org/Badge/${badgeName ? badgeName : "0"}.png`;
 	}
 
-	return `https://media.retroachievements.org/Badge/${badgeName ? badgeName : "0"}_lock.png`
+	return `https://media.retroachievements.org/Badge/${badgeName ? badgeName : "0"}_lock.png`;
 }
 
 function getAchievementUnlockTime(achievement: Achievement): number {
@@ -118,7 +117,6 @@ export function retroGameToSteamQueryData(
 	appid: number,
 	steamid: string,
 	game: Game,
-	showPrefixes: boolean,
 	language: string = "english"
 ): SteamQueryAchievementsBundle {
 	const rawAchievements = Object.values(game?.achievements ?? {})
@@ -151,7 +149,7 @@ export function retroGameToSteamQueryData(
 		schemaAchievements.push({
 			internal_key: internalKey,
 			api_name: String(internalKey),
-			name: getAchievementTitle(achievement, showPrefixes),
+			name: getAchievementTitle(achievement),
 			description: achievement.description || "",
 			hidden: false,
 			archived: false,
@@ -209,13 +207,14 @@ export function retroGameToSteamQueryData(
 	};
 }
 
-export function retroAchievementToSteamAchievement(achievement: Achievement, game: Game, showPrefixes: boolean): SteamAppAchievement
+export function retroAchievementToSteamAchievement(achievement: Achievement, game: Game): SteamAppAchievement
 {
+	const achieved = Boolean(achievement.dateEarned || achievement.dateEarnedHardcore);
 	return {
-		bAchieved: !!(achievement.dateEarned),
+		bAchieved: achieved,
 		bHidden: false,
 		flAchieved: (((achievement.numAwarded ? achievement.numAwarded : 0) / (game.numDistinctPlayersCasual ? game.numDistinctPlayersCasual : 1)) * 100.0),
-		flCurrentProgress: ((achievement.dateEarned)) ? 1 : 0,
+		flCurrentProgress: achieved ? 1 : 0,
 		flMaxProgress: 1,
 		flMinProgress: 0,
 		rtUnlocked: achievement.dateEarnedHardcore ? ((new Date(achievement.dateEarnedHardcore).getTime() / 1000) + (new Date(achievement.dateEarnedHardcore).getTimezoneOffset() * 60)) : achievement.dateEarned ? ((new Date(achievement.dateEarned).getTime() / 1000) + (new Date(achievement.dateEarned).getTimezoneOffset() * 60)) : 0,
@@ -232,7 +231,7 @@ export function retroAchievementToSteamAchievement(achievement: Achievement, gam
 				.replace(".", "")
 			: "",
 		strImage: getAchievementImage(achievement),
-		strName: getAchievementTitle(achievement, showPrefixes),
+		strName: getAchievementTitle(achievement),
 	};
 }
 
@@ -241,6 +240,7 @@ export function rawGameToGame(game: GameRaw): Game
 	return serializeProperties(game, {
 		shouldCastToNumbers: [
 			"ID",
+			"ConsoleID",
 			"NumAwarded",
 			"NumAwardedHardcore",
 			"Points",

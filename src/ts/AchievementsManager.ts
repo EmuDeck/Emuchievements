@@ -155,6 +155,8 @@ export interface CachedAppSummary
 	md5: string;
 	title: string;
 	image_icon: string;
+	console_id?: number;
+	console_name?: string;
 	achieved: number;
 	total: number;
 	progress: CachedProgressSignature;
@@ -183,7 +185,27 @@ export interface AchievementsProgress
 	achieved: number;
 	total: number;
 	percentage: number;
+	scoreAchieved: number;
+	possibleScore: number;
+	scoreAchievedHardcore: number;
+	consoleId: number;
+	consoleName: string;
 	data: AchievementsData;
+}
+
+export interface GameProgressSummary
+{
+	appId: number;
+	displayName: string;
+	consoleId: number;
+	consoleName: string;
+	imageIcon: string;
+	achieved: number;
+	total: number;
+	percentage: number;
+	scoreAchieved: number;
+	possibleScore: number;
+	scoreAchievedHardcore: number;
 }
 
 export interface FetchedAchievements
@@ -1089,6 +1111,8 @@ export class AchievementManager implements Manager
 					md5: hash,
 					title: mappedGame?.title || this.customIdsOverrides?.[app_id]?.name || "",
 					image_icon: mappedGame?.imageIcon || "",
+					console_id: Number(mappedGame?.consoleId) || 0,
+					console_name: mappedGame?.consoleName || "",
 					achieved: progress.numAchieved,
 					total: progress.numPossibleAchievements,
 					progress,
@@ -1195,7 +1219,7 @@ export class AchievementManager implements Manager
 			.reduce((result, [_, achievement]) =>
 			{
 				this.logger.debug("Achievement: ", achievement);
-				const steam = retroAchievementToSteamAchievement(achievement, retro.game, this.state.settings.general.show_achieved_state_prefixes);
+				const steam = retroAchievementToSteamAchievement(achievement, retro.game);
 
 				if (result.user.data && result.global.data)
 				{
@@ -1379,10 +1403,17 @@ export class AchievementManager implements Manager
 			const total = achieved + Object.keys(ram.user.data.unachieved).length;
 			if (total > 0)
 			{
+				const summary = this.cacheIndex.apps[app_id];
+				const sig = computeProgressSignature(ram.retro.game);
 				return {
 					achieved,
 					total,
 					percentage: (achieved / total) * 100,
+					scoreAchieved: sig.scoreAchieved,
+					possibleScore: sig.possibleScore,
+					scoreAchievedHardcore: sig.scoreAchievedHardcore,
+					consoleId: Number(ram.retro.game?.consoleId) || summary?.console_id || 0,
+					consoleName: ram.retro.game?.consoleName || summary?.console_name || "",
 					data: ram.retro,
 				};
 			}
@@ -1396,6 +1427,11 @@ export class AchievementManager implements Manager
 				achieved: summary.achieved,
 				total: summary.total,
 				percentage: (summary.achieved / summary.total) * 100,
+				scoreAchieved: summary.progress?.scoreAchieved ?? 0,
+				possibleScore: summary.progress?.possibleScore ?? 0,
+				scoreAchievedHardcore: summary.progress?.scoreAchievedHardcore ?? 0,
+				consoleId: summary.console_id ?? 0,
+				consoleName: summary.console_name ?? "",
 				data: {
 					game_id: summary.game_id,
 					md5: summary.md5,
@@ -1403,12 +1439,66 @@ export class AchievementManager implements Manager
 					game: {
 						title: summary.title,
 						imageIcon: summary.image_icon,
+						consoleId: summary.console_id ?? 0,
+						consoleName: summary.console_name ?? "",
 					} as unknown as Game,
 				},
 			};
 		}
 
 		return undefined;
+	}
+
+	getGamesWithAchievements(): GameProgressSummary[]
+	{
+		const appIds = new Set<number>();
+		for (const key of Object.keys(this.cacheIndex.apps))
+		{
+			const id = Number.parseInt(key, 10);
+			if (Number.isFinite(id))
+			{
+				appIds.add(id);
+			}
+		}
+		for (const key of Object.keys(this.achievements))
+		{
+			const id = Number.parseInt(key, 10);
+			if (Number.isFinite(id))
+			{
+				appIds.add(id);
+			}
+		}
+
+		const items: GameProgressSummary[] = [];
+		for (const appId of appIds)
+		{
+			const overview = appStore?.GetAppOverviewByAppID?.(appId);
+			if (!overview)
+			{
+				continue;
+			}
+			const progress = this.fetchAchievementsProgress(appId);
+			if (!progress || progress.total <= 0)
+			{
+				continue;
+			}
+			items.push({
+				appId,
+				displayName: overview.display_name || progress.data.game?.title || String(appId),
+				consoleId: progress.consoleId,
+				consoleName: progress.consoleName,
+				imageIcon: progress.data.game?.imageIcon || "",
+				achieved: progress.achieved,
+				total: progress.total,
+				percentage: progress.percentage,
+				scoreAchieved: progress.scoreAchieved,
+				possibleScore: progress.possibleScore,
+				scoreAchievedHardcore: progress.scoreAchievedHardcore,
+			});
+		}
+
+		items.sort((a, b) => a.displayName.localeCompare(b.displayName, undefined, { sensitivity: "base" }));
+		return items;
 	}
 
 	async fetchAchievementsAsync(app_id: number): Promise<FetchedAchievements | undefined>

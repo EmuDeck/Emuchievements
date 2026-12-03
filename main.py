@@ -405,6 +405,65 @@ def _list_archive_entries(path: str, hash_bin: str) -> Optional[List[str]]:
 	return None
 
 
+def _backfill_console_metadata_sync(cache_dir: str, data: dict) -> int:
+	apps = data.get("apps")
+	if not isinstance(apps, dict):
+		return 0
+
+	games_dir = os.path.join(cache_dir, GAMES_DIR_NAME)
+	meta_cache: Dict[int, tuple] = {}
+	backfilled = 0
+
+	for entry in apps.values():
+		if not isinstance(entry, dict):
+			continue
+		if isinstance(entry.get("console_name"), str) and entry["console_name"]:
+			continue
+		try:
+			gid = int(entry.get("game_id", 0))
+		except (TypeError, ValueError):
+			continue
+		if gid <= 0:
+			continue
+
+		if gid not in meta_cache:
+			console_id = 0
+			console_name = ""
+			game_path = os.path.join(games_dir, f"{gid}.json")
+			if os.path.isfile(game_path):
+				try:
+					with open(game_path, "r", encoding="utf-8") as gf:
+						cached_game = json.load(gf)
+					game_obj = cached_game.get("game") if isinstance(cached_game, dict) else None
+					if isinstance(game_obj, dict):
+						raw_name = game_obj.get("consoleName") or game_obj.get("ConsoleName") or ""
+						raw_cid = game_obj.get("consoleId") or game_obj.get("ConsoleID") or 0
+						if isinstance(raw_name, str):
+							console_name = raw_name
+						try:
+							console_id = int(raw_cid)
+						except (TypeError, ValueError):
+							console_id = 0
+				except Exception as e:
+					logger.warning(f"Failed reading console metadata from cached game {gid}: {e}")
+			meta_cache[gid] = (console_id, console_name)
+
+		console_id, console_name = meta_cache[gid]
+		if console_name or console_id:
+			entry["console_id"] = console_id
+			entry["console_name"] = console_name
+			backfilled += 1
+
+	if backfilled > 0:
+		try:
+			_atomic_write_json(os.path.join(cache_dir, CACHE_INDEX_FILE), data)
+			logger.info(f"Backfilled console metadata for {backfilled} cached apps in index.json")
+		except Exception as e:
+			logger.warning(f"Failed persisting backfilled console metadata: {e}")
+
+	return backfilled
+
+
 class Plugin:
 	packet_size: int = 1000
 	length: int = 0
@@ -526,7 +585,8 @@ class Plugin:
 	
 	async def get_cache_index(self) -> Optional[dict]:
 		try:
-			index_path = os.path.join(_get_cache_dir(), CACHE_INDEX_FILE)
+			cache_dir = _get_cache_dir()
+			index_path = os.path.join(cache_dir, CACHE_INDEX_FILE)
 			if not os.path.isfile(index_path):
 				logger.info(f"Achievement cache index not found at {index_path}")
 				return None
@@ -534,6 +594,8 @@ class Plugin:
 				data = json.load(f)
 			if not isinstance(data, dict):
 				return None
+			loop = asyncio.get_running_loop()
+			await loop.run_in_executor(None, _backfill_console_metadata_sync, cache_dir, data)
 			apps_count = len(data.get("apps", {})) if isinstance(data.get("apps"), dict) else 0
 			logger.info(f"Loaded achievement cache index ({apps_count} apps) from {index_path}")
 			return data

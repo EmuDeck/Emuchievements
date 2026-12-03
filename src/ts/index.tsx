@@ -229,8 +229,7 @@ export default definePlugin(function ()
 			const bundle = retroGameToSteamQueryData(
 				appid,
 				steamId || "0",
-				data.retro.game,
-				state.settings.general.show_achieved_state_prefixes
+				data.retro.game
 			);
 			const updatedAt = Date.now() + QUERY_CACHE_FRESH_OFFSET_MS;
 
@@ -478,7 +477,9 @@ export default definePlugin(function ()
 						existing.nTotal === steamAchievements.nTotal &&
 						existing.nAchieved === steamAchievements.nAchieved &&
 						(existing.vecHighlight?.length ?? 0) === steamAchievements.vecHighlight.length &&
-						(existing.vecUnachieved?.length ?? 0) === steamAchievements.vecUnachieved.length
+						(existing.vecUnachieved?.length ?? 0) === steamAchievements.vecUnachieved.length &&
+						existing.vecHighlight?.[0]?.strName === steamAchievements.vecHighlight[0]?.strName &&
+						existing.vecUnachieved?.[0]?.strName === steamAchievements.vecUnachieved[0]?.strName
 					)
 					{
 						return;
@@ -682,6 +683,7 @@ export default definePlugin(function ()
 		onDismount()
 		{
 			routerHook.removeRoute("/emuchievements/settings");
+			routerHook.removeRoute("/emuchievements/achievements");
 			unregister();
 		},
 	};

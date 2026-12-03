@@ -1,33 +1,41 @@
-import { CSSProperties, useEffect, useState, VFC } from "react";
+import React, { CSSProperties, VFC } from "react";
 import
 {
-	Field,
+	ButtonItem,
 	Navigation,
 	PanelSection,
 	PanelSectionRow,
-	ProgressBarItem,
-	ProgressBarWithInfo
+	ProgressBar
 } from "@decky/ui";
 import { useEmuchievementsState } from "../hooks/achievementsContext";
-import { FaCog, FaSync, FaTrash } from "react-icons/fa";
+import { FaCog, FaGamepad, FaSync, FaTrash } from "react-icons/fa";
 import { useTranslations } from "../useTranslations";
-import React from "react";
-import { StyledButtonItem } from "./styleWrapper";
+
+const buttonContentStyle: CSSProperties = {
+	display: "inline-flex",
+	alignItems: "center",
+	justifyContent: "center",
+	gap: "8px",
+};
 
 export const SettingsButton: VFC = () =>
 {
 	const t = useTranslations();
 
 	return (
-		<StyledButtonItem onClick={() =>
-		{
-			Navigation.CloseSideMenus();
-			Navigation.Navigate("/emuchievements/settings");
-		}}
+		<ButtonItem
+			layout="below"
+			onClick={() =>
+			{
+				Navigation.CloseSideMenus();
+				Navigation.Navigate("/emuchievements/settings");
+			}}
 		>
-			<FaCog />
-			{t("settings")}
-		</StyledButtonItem>
+			<span style={buttonContentStyle}>
+				<FaCog />
+				<span>{t("settings")}</span>
+			</span>
+		</ButtonItem>
 	);
 };
 
@@ -37,14 +45,18 @@ export const RefreshButton: VFC = () =>
 	const { refresh } = useEmuchievementsState();
 
 	return (
-		<StyledButtonItem onClick={() => 
-		{
-			void refresh();
-		}}
+		<ButtonItem
+			layout="below"
+			onClick={() =>
+			{
+				void refresh();
+			}}
 		>
-			<FaSync />
-			{t("refresh")}
-		</StyledButtonItem>
+			<span style={buttonContentStyle}>
+				<FaSync />
+				<span>{t("refresh")}</span>
+			</span>
+		</ButtonItem>
 	);
 };
 
@@ -54,15 +66,40 @@ export const CacheButton: VFC = () =>
 	const { managers: { achievementManager } } = useEmuchievementsState();
 
 	return (
-		<StyledButtonItem onClick={() => 
-		{
-			achievementManager.clearCache();
-			void achievementManager.saveCache();
-		}}
+		<ButtonItem
+			layout="below"
+			onClick={() =>
+			{
+				achievementManager.clearCache();
+				void achievementManager.saveCache();
+			}}
 		>
-			<FaTrash />
-			{t("clear")}
-		</StyledButtonItem>
+			<span style={buttonContentStyle}>
+				<FaTrash />
+				<span>{t("clear")}</span>
+			</span>
+		</ButtonItem>
+	);
+};
+
+export const GamesButton: VFC = () =>
+{
+	const t = useTranslations();
+
+	return (
+		<ButtonItem
+			layout="below"
+			onClick={() =>
+			{
+				Navigation.CloseSideMenus();
+				Navigation.Navigate("/emuchievements/achievements");
+			}}
+		>
+			<span style={buttonContentStyle}>
+				<FaGamepad />
+				<span>{t("games")}</span>
+			</span>
+		</ButtonItem>
 	);
 };
 
@@ -70,71 +107,91 @@ export const LoadingProgressBar: VFC = () =>
 {
 	const t = useTranslations();
 	const { loadingData } = useEmuchievementsState();
-	const [css, setCss] = useState<CSSProperties>();
-	useEffect(() =>
-	{
-		const def: CSSProperties = {
-			marginLeft: "20px"
-		};
-		if (loadingData.errored) 
-		{
-			def.color = "red";
-		}
-		setCss(def);
-	}, [loadingData]);
+	const safeProgress = Number.isFinite(loadingData.percentage)
+		? Math.min(100, Math.max(0, loadingData.percentage))
+		: 0;
+	const showCounter = !loadingData.fetching && loadingData.total > 0;
+
 	return (
-		<ProgressBarWithInfo
-			label={t("loading")}
-			layout="inline"
-			bottomSeparator="none"
-			sOperationText={loadingData.game}
-			description={
-				<div style={css} className="ProgressBarDescription_debug">
-					{(loadingData.errored) ? <>{t("error")}<br /></> : undefined}
+		<div
+			style={{
+				width: "100%",
+				minWidth: 0,
+				boxSizing: "border-box",
+				display: "flex",
+				flexDirection: "column",
+				gap: "6px",
+				padding: "4px 0",
+			}}
+		>
+			<div
+				style={{
+					display: "flex",
+					justifyContent: "space-between",
+					alignItems: "baseline",
+					gap: "8px",
+					width: "100%",
+					minWidth: 0,
+				}}
+			>
+				<span style={{ fontSize: "14px", fontWeight: 600 }}>
+					{t("loading")}
+				</span>
+				{showCounter && (
+					<span
+						style={{
+							fontSize: "12px",
+							color: "#b8bcbf",
+							flexShrink: 0,
+							fontVariantNumeric: "tabular-nums",
+						}}
+					>
+						{`${loadingData.processed}/${loadingData.total}`}
+					</span>
+				)}
+			</div>
+
+			<ProgressBar
+				nProgress={safeProgress}
+				indeterminate={loadingData.fetching}
+			/>
+
+			{loadingData.game && (
+				<div
+					style={{
+						width: "100%",
+						minWidth: 0,
+						fontSize: "13px",
+						lineHeight: "1.35",
+						whiteSpace: "normal",
+						overflowWrap: "anywhere",
+						wordBreak: "break-word",
+					}}
+				>
+					{loadingData.game}
+				</div>
+			)}
+
+			{(loadingData.errored || loadingData.description) && (
+				<div
+					className="ProgressBarDescription_debug"
+					style={{
+						width: "100%",
+						minWidth: 0,
+						fontSize: "12px",
+						lineHeight: "1.35",
+						color: loadingData.errored ? "#ff6b6b" : "#b8bcbf",
+						whiteSpace: "normal",
+						overflowWrap: "anywhere",
+						wordBreak: "break-word",
+					}}
+				>
+					{loadingData.errored ? <>{t("error")}<br /></> : undefined}
 					{loadingData.description}
-				</div>}
-			nProgress={loadingData.percentage}
-			sTimeRemaining={!loadingData.fetching ? `${loadingData.processed}/${loadingData.total}` : ""}
-			indeterminate={loadingData.fetching}
-		/>
+				</div>
+			)}
+		</div>
 	);
-};
-
-export const GameList: VFC = () =>
-{
-	const { apps, managers: { achievementManager } } = useEmuchievementsState();
-	const [appIds, setAppIds] = useState<number[]>();
-	useEffect(() =>
-	{
-		apps.then(setAppIds);
-	});
-
-	return <>{appIds?.map(appId =>
-	{
-		// Fetch all the achievements for each appId.
-		const achievements = achievementManager.fetchAchievementsProgress(appId);
-		// If there are achievements, render them in a progress bar.
-		if (!!achievements)
-		{
-			return (
-				<PanelSectionRow key={appId}>
-					<Field
-						label={appStore.GetAppOverviewByAppID(appId).display_name}
-						onActivate={() =>
-						{
-							Navigation.Navigate(`/library/app/${appId}/achievements/my/individual`);
-							Navigation.CloseSideMenus();
-						}}>
-						<ProgressBarItem
-							nProgress={achievements.percentage}
-							layout="inline"
-							description={`${achievements.achieved}/${achievements.total}`}
-							bottomSeparator="none" />
-					</Field>
-				</PanelSectionRow>
-			);
-		} else return undefined;
-	})}</>;
 };
 
 export const EmuchievementsComponent: VFC = () =>
@@ -162,6 +219,9 @@ export const EmuchievementsComponent: VFC = () =>
 						<CacheButton />
 					</PanelSectionRow>
 					<PanelSectionRow>
+						<GamesButton />
+					</PanelSectionRow>
+					<PanelSectionRow>
 						<LoadingProgressBar />
 					</PanelSectionRow>
 				</PanelSection> :
@@ -175,7 +235,9 @@ export const EmuchievementsComponent: VFC = () =>
 					<PanelSectionRow>
 						<CacheButton />
 					</PanelSectionRow>
-					<GameList />
+					<PanelSectionRow>
+						<GamesButton />
+					</PanelSectionRow>
 				</PanelSection>)
 	);
 };

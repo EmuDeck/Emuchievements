@@ -4,7 +4,6 @@ const flog = (level: "info" | "warn" | "error", message: string) =>
 	call<[string, string], void>("log_frontend", level, message).catch(() => {});
 import { createContext, FC, ReactNode, useContext, useEffect, useState } from "react";
 import { AchievementManager, Manager } from "../AchievementsManager";
-import { getAllNonSteamAppOverview } from "../steam-utils";
 import { Promise } from "bluebird";
 import { Settings } from "../settings";
 import { getTranslateFunc } from "../useTranslations";
@@ -43,9 +42,11 @@ interface EmuchievementsStateContext
 {
 	loadingData: LoadingData,
 	managers: Managers,
-	apps: Promise<number[]>,
 	settings: Settings,
-	loggedIn: Promise<boolean>,
+	revision: number,
+	expandedSystems: ReadonlySet<string>,
+	toggleSystemExpanded(systemName: string): void,
+	setAllSystemsExpanded(systemNames: string[], expanded: boolean): void,
 	refresh(): Promise<void>,
 	fullRescan(): Promise<void>,
 	login(login: Login): Promise<boolean>;
@@ -174,14 +175,20 @@ export class EmuchievementsState
 
 	public eventBus = new EventTarget();
 
+	private _revision = 0;
+
+	private _expandedSystems: Set<string> = new Set<string>();
+
 	get state(): EmuchievementsStateContext
 	{
 		return {
 			loadingData: this.loadingData,
 			managers: this.managers,
-			apps: this.apps,
 			settings: this.settings,
-			loggedIn: this.loggedIn,
+			revision: this._revision,
+			expandedSystems: this._expandedSystems,
+			toggleSystemExpanded: (systemName: string) => this.toggleSystemExpanded(systemName),
+			setAllSystemsExpanded: (systemNames: string[], expanded: boolean) => this.setAllSystemsExpanded(systemNames, expanded),
 			refresh: () => this.refresh(),
 			fullRescan: () => this.fullRescan(),
 			login: (login: Login) => this.login(login),
@@ -198,25 +205,24 @@ export class EmuchievementsState
 		return this._loadingData;
 	}
 
-	get apps(): Promise<number[]>
+	toggleSystemExpanded(systemName: string): void
 	{
-		return (async () =>
-			[... new Set((await getAllNonSteamAppOverview()))]
-				.sort((a, b) =>
-				{
-					if (a.display_name < b.display_name)
-					{
-						return -1;
-					}
-					if (a.display_name > b.display_name)
-					{
-						return 1;
-					}
-					return 0;
-				})
-				.map((overview) => overview.appid)
-				.filter((appId) => this._managers.achievementManager.isReady(appId))
-		)();
+		const next = new Set(this._expandedSystems);
+		if (next.has(systemName))
+		{
+			next.delete(systemName);
+		} else
+		{
+			next.add(systemName);
+		}
+		this._expandedSystems = next;
+		this.notifyUpdate();
+	}
+
+	setAllSystemsExpanded(systemNames: string[], expanded: boolean): void
+	{
+		this._expandedSystems = expanded ? new Set(systemNames) : new Set<string>();
+		this.notifyUpdate();
 	}
 
 	get settings(): Settings
@@ -305,6 +311,7 @@ export class EmuchievementsState
 
 	notifyUpdate(): void
 	{
+		this._revision++;
 		this.eventBus.dispatchEvent(new Event('update'));
 	}
 }
