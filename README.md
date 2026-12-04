@@ -33,6 +33,6 @@ This project is licensed under the [GNU General Public License v3.0](LICENSE).
 
 ### Third-Party Licenses
 
-This project includes third-party open-source software components. Full copyright notices and license texts for these dependencies are available in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+This project includes third-party open-source software components. Full copyright notices and license texts for these dependencies are available in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 
 
