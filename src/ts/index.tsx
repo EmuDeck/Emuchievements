@@ -3,7 +3,7 @@ import
 	afterPatch,
 	beforePatch,
 	callOriginal,
-	findModuleChild,
+	findModuleExport,
 	modules,
 	Patch,
 	replacePatch,
@@ -62,48 +62,29 @@ declare global
 	let collectionStore: CollectionStore;
 }
 
-const AppDetailsSections = findModuleChild((m) =>
+function safeFindModuleExport(filter: (moduleExport: any) => boolean)
 {
-	if (typeof m !== 'object') return;
-	for (const prop in m)
+	try
 	{
-		try
-		{
-			if (
-				typeof m[prop] === 'function' &&
-				typeof m[prop].prototype?.GetSections === 'function' &&
-				m[prop].toString().includes("m_setSectionsMemo")
-			) return m[prop];
-		} catch (_) {}
-	}
-	return;
-}) ?? findModuleChild((m) =>
-{
-	if (typeof m !== 'object') return;
-	for (const prop in m)
+		return findModuleExport(filter);
+	} catch (_)
 	{
-		try
-		{
-			if (
-				typeof m[prop] === 'function' &&
-				typeof m[prop].prototype?.GetSections === 'function'
-			) return m[prop];
-		} catch (_) {}
+		return undefined;
 	}
-	return;
-});
+}
 
-const Achievements = (findModuleChild(module =>
-{
-	if (typeof module !== 'object') return undefined;
-	for (let prop in module)
-	{
-		try
-		{
-			if (module[prop]?.m_mapMyAchievements) return module[prop];
-		} catch (_) {}
-	}
-}));
+const AppDetailsSections = safeFindModuleExport((m) =>
+	typeof m === 'function' &&
+	typeof m.prototype?.GetSections === 'function' &&
+	m.toString().includes("m_setSectionsMemo")
+) ?? safeFindModuleExport((m) =>
+	typeof m === 'function' &&
+	typeof m.prototype?.GetSections === 'function'
+);
+
+const Achievements = safeFindModuleExport((m) =>
+	Boolean(m && typeof m === 'object' && m.m_mapMyAchievements)
+);
 
 interface QueryClientLike
 {
