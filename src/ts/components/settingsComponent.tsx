@@ -24,7 +24,6 @@ import { toaster } from "@decky/api";
 import { ReactMarkdown, ReactMarkdownOptions } from "react-markdown/lib/react-markdown";
 import remarkGfm from "remark-gfm";
 import { useTranslations } from "../useTranslations";
-import { StyledButtonItem } from "./styleWrapper";
 
 interface MarkdownProps extends ReactMarkdownOptions
 {
@@ -34,11 +33,33 @@ interface MarkdownProps extends ReactMarkdownOptions
 const Markdown: FC<MarkdownProps> = (props) =>
 {
 	return (
-		<Focusable>
+		<Focusable
+			style={{
+				width: "100%",
+				maxWidth: "100%",
+				minWidth: 0,
+				boxSizing: "border-box",
+				whiteSpace: "normal",
+				overflowWrap: "anywhere",
+				wordBreak: "break-word",
+			}}
+		>
 			<ReactMarkdown
 				remarkPlugins={[remarkGfm]}
 				components={{
 					div: (nodeProps) => <Focusable {...nodeProps.node.properties}>{nodeProps.children}</Focusable>,
+					p: (nodeProps) => (
+						<p
+							style={{
+								margin: "4px 0",
+								whiteSpace: "normal",
+								overflowWrap: "anywhere",
+								wordBreak: "break-word",
+							}}
+						>
+							{nodeProps.children}
+						</p>
+					),
 					a: (nodeProps) =>
 					{
 						const aRef = useRef<HTMLAnchorElement>(null);
@@ -51,9 +72,20 @@ const Markdown: FC<MarkdownProps> = (props) =>
 									props.onDismiss?.();
 									Navigation.NavigateToExternalWeb(aRef.current!.href);
 								}}
-								style={{ display: 'inline' }}
+								style={{
+									display: "inline",
+									overflowWrap: "anywhere",
+									wordBreak: "break-all",
+								}}
 							>
-								<a ref={aRef} {...nodeProps.node.properties}>
+								<a
+									ref={aRef}
+									{...nodeProps.node.properties}
+									style={{
+										overflowWrap: "anywhere",
+										wordBreak: "break-all",
+									}}
+								>
 									{nodeProps.children}
 								</a>
 							</Focusable>
@@ -69,7 +101,7 @@ const Markdown: FC<MarkdownProps> = (props) =>
 const GeneralSettings: VFC = () =>
 {
 	const t = useTranslations();
-	const { settings } = useEmuchievementsState();
+	const { settings, fullRescan, loadingData } = useEmuchievementsState();
 	return (<div style={{
 		marginTop: '40px',
 		height: 'calc( 100% - 40px )',
@@ -98,15 +130,16 @@ const GeneralSettings: VFC = () =>
 			</PanelSectionRow>
 
 			<PanelSectionRow>
-				<ToggleField
-					label={t("settingsShowAchievementsPrefixes")}
-					checked={settings.general.show_achieved_state_prefixes ?? true}
-					onChange={async (checked) => {
-						settings.general.show_achieved_state_prefixes = checked;
-						await settings.writeSettings();
+				<ButtonItem
+					layout="below"
+					disabled={loadingData.globalLoading}
+					description={t("fullRescanDescription")}
+					onClick={() => {
+						void fullRescan();
 					}}
-					description={t('settingsShowAchievementsPrefixesDescription')}
-				/>
+				>
+					{t("fullRescan")}
+				</ButtonItem>
 			</PanelSectionRow>
 		</PanelSection>
 	</div>);
@@ -141,7 +174,11 @@ const RetroAchievementsSettings: VFC = () =>
 	}}>
 		<PanelSection title={t("settingsRetroAchievements")}>
 			<PanelSectionRow>
-				<Field label={t("settingsInstructions")}>
+				<Field
+					label={t("settingsInstructions")}
+					childrenLayout="below"
+					childrenContainerWidth="max"
+				>
 					<Markdown>
 						{t("settingsInstructionsMD")}
 					</Markdown>
@@ -168,7 +205,7 @@ const RetroAchievementsSettings: VFC = () =>
 			</PanelSectionRow>
 
 			<PanelSectionRow>
-				<StyledButtonItem disabled={loadingData.globalLoading} onClick={
+				<ButtonItem layout="below" disabled={loadingData.globalLoading} onClick={
 					async () =>
 					{
 						const { username, api_key } = loginData;
@@ -184,7 +221,7 @@ const RetroAchievementsSettings: VFC = () =>
 						});
 					}}>
 					Login
-				</StyledButtonItem>
+				</ButtonItem>
 			</PanelSectionRow>
 		</PanelSection>
 	</div>);
@@ -243,6 +280,7 @@ const CustomIdsOverrides: VFC = () => {
 
 	const save = async () => {
 		const appsToAdd = tableRows.filter((row) => row.appId);
+		const modifiedAppIds: number[] = [];
 
 		for (const app of appsToAdd) {
 			const { appId, retroAchievementAppId } = app;
@@ -252,12 +290,16 @@ const CustomIdsOverrides: VFC = () => {
 			}
 
 			const appIdAsNumber = Number.parseInt(appId, 10);
+			const prevGameId = emuchievementsState.settings.data.cache.custom_ids_overrides[appIdAsNumber]?.retro_achivement_game_id ?? null;
 
 			if (!retroAchievementAppId) {
 				emuchievementsState.settings.data.cache.custom_ids_overrides[appIdAsNumber] = {
 					...emuchievementsState.settings.data.cache.custom_ids_overrides[appIdAsNumber],
 					retro_achivement_game_id: null,
 					hash: null,
+				}
+				if (prevGameId !== null) {
+					modifiedAppIds.push(appIdAsNumber);
 				}
 
 				continue;
@@ -271,17 +313,26 @@ const CustomIdsOverrides: VFC = () => {
 					retro_achivement_game_id: null,
 					hash: null,
 				}
+				if (prevGameId !== null) {
+					modifiedAppIds.push(appIdAsNumber);
+				}
 
 				continue
 			}
 
 			emuchievementsState.settings.data.cache.custom_ids_overrides[appIdAsNumber] = {
 				...emuchievementsState.settings.data.cache.custom_ids_overrides[appIdAsNumber],
-				retro_achivement_game_id: Number.parseInt(retroAchievementAppId),
+				retro_achivement_game_id: retroAchievementAppIdAsNumber,
 			};
+			if (prevGameId !== retroAchievementAppIdAsNumber) {
+				modifiedAppIds.push(appIdAsNumber);
+			}
 		}
 
 		await emuchievementsState.settings.writeSettings();
+		if (modifiedAppIds.length > 0) {
+			await emuchievementsState.managers.achievementManager.applyCustomOverridesUpdates(modifiedAppIds);
+		}
 	}
 
 	const addRow = () => {

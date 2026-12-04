@@ -4,13 +4,20 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. v2.0.7)'
+        description: 'Release version (e.g. v2.0.8)'
         required: true
+        type: string
+      release_notes:
+        description: 'Release notes (Markdown)'
+        required: false
+        default: ''
         type: string
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout
@@ -21,7 +28,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: latest
+          version: 9
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -52,6 +59,8 @@ jobs:
           cp src/py/main.py             /tmp/EmuPkg/Emuchievements/main.py
           cp plugin.json                /tmp/EmuPkg/Emuchievements/plugin.json
           cp package.json               /tmp/EmuPkg/Emuchievements/package.json
+          cp LICENSE                    /tmp/EmuPkg/Emuchievements/LICENSE
+          cp THIRD_PARTY_LICENSES.txt   /tmp/EmuPkg/Emuchievements/THIRD_PARTY_LICENSES.txt
           cp backend/out/hash           /tmp/EmuPkg/Emuchievements/backend/hash
           chmod +x /tmp/EmuPkg/Emuchievements/backend/hash
           cd /tmp/EmuPkg
@@ -62,4 +71,5 @@ jobs:
         with:
           tag_name: ${{ inputs.version }}
           name: ${{ inputs.version }}
+          body: ${{ inputs.release_notes }}
           files: Emuchievements.zip

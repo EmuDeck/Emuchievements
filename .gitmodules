@@ -7,3 +7,6 @@
 [submodule "backend/src/libarchive"]
 	path = backend/src/libarchive
 	url = https://github.com/libarchive/libarchive
+[submodule "backend/src/nod"]
+	path = backend/src/nod
+	url = https://github.com/encounter/nod.git

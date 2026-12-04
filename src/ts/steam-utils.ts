@@ -169,7 +169,7 @@ export async function checkOnlineStatus()
 	try
 	{
 		const online = await fetchNoCors("https://example.com");
-		return online.status >= 200; // either true or false
+		return online.status >= 200 && online.status < 400;
 	} catch (err)
 	{
 		return false; // definitely offline

@@ -34,18 +34,17 @@ export type CustomIdsOverrides = {
 	retro_achivement_game_id: number | null,
 }
 
+export const HASHER_CACHE_VERSION = 5;
+
 export type CacheData = {
 	ids: Record<number, number | null>,
 	custom_ids_overrides: Record<number, CustomIdsOverrides>,
+	hasher_version?: number,
 };
 
 export type GeneralData = {
 	game_page: boolean,
 	store_category: boolean,
-	/**
-	 * Enabled or disable showing prefixes like `[ACHIEVED]` & `[NOT ACHIEVED]`
-	 */
-	show_achieved_state_prefixes: boolean,
 };
 
 export const CONFIG_VERSION = "1.1.0";
@@ -59,11 +58,11 @@ const DEFAULT_CONFIG: SettingsData = {
 	cache: {
 		ids: {},
 		custom_ids_overrides: {},
+		hasher_version: HASHER_CACHE_VERSION,
 	},
 	general: {
 		game_page: true,
 		store_category: true,
-		show_achieved_state_prefixes: true,
 	},
 };
 

@@ -15,9 +15,10 @@ export function useTranslations()
 	const [lang] = useState(getCurrentLanguage());
 	return function (key: keyof (typeof languages)['en']): string
 	{
-		if (languages[lang]?.[key]?.length)
+		const localized = (languages[lang] as Record<string, string>)?.[key];
+		if (localized?.length)
 		{
-			return languages[lang]?.[key];
+			return localized;
 		} else if (languages.en?.[key]?.length)
 		{
 			return languages.en?.[key];
@@ -33,9 +34,10 @@ export function getTranslateFunc()
 	return function (key: keyof (typeof languages)['en']): string
 	{
 		const lang = getCurrentLanguage();
-		if (languages[lang]?.[key]?.length)
+		const localized = (languages[lang] as Record<string, string>)?.[key];
+		if (localized?.length)
 		{
-			return languages[lang]?.[key];
+			return localized;
 		} else if (languages.en?.[key]?.length)
 		{
 			return languages.en?.[key];
