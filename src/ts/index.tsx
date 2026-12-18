@@ -155,7 +155,60 @@ export default definePlugin(function ()
 	const pendingQuerySyncApps = new Set<number>();
 	const runningAppDetailsHandles = new Map<number, Hook>();
 	const sectionsMemo = new WeakMap<object, { source: Set<string>; result: Set<string>; gamePage: boolean; }>();
+	const patchedAppDetailsSectionsProtos = new WeakSet<object>();
+	const lazyAppDetailsSectionsPatches: Patch[] = [];
 	let lastKnownSteamId = "";
+
+	function patchSectionsSet(cacheKey: object | undefined, source: Set<string>, overview: SteamAppOverview | undefined): Set<string>
+	{
+		if (overview?.app_type !== 1073741824 || !(source instanceof Set))
+		{
+			return source;
+		}
+		const wantAchievements = Boolean(state.settings.general.game_page);
+		if (source.has("achievements") === wantAchievements)
+		{
+			return source;
+		}
+		const memo = cacheKey && typeof cacheKey === "object" ? sectionsMemo.get(cacheKey) : undefined;
+		if (memo && memo.source === source && memo.gamePage === wantAchievements)
+		{
+			return memo.result;
+		}
+		const next = new Set(source);
+		if (wantAchievements)
+		{
+			next.add("achievements");
+		} else
+		{
+			next.delete("achievements");
+		}
+		if (cacheKey && typeof cacheKey === "object")
+		{
+			sectionsMemo.set(cacheKey, { source, result: next, gamePage: wantAchievements });
+		}
+		return next;
+	}
+
+	function ensureAppDetailsSectionsPatched(proto: any, sourceLabel: string): Patch | undefined
+	{
+		if (!proto || typeof proto !== "object" || typeof proto.GetSections !== "function" || patchedAppDetailsSectionsProtos.has(proto))
+		{
+			return undefined;
+		}
+		patchedAppDetailsSectionsProtos.add(proto);
+		const patch = afterPatch(proto, "GetSections", function(this: any, args: any[], ret: Set<string>)
+		{
+			const overview: SteamAppOverview | undefined = args?.[0] ?? this?.props?.overview;
+			return patchSectionsSet(this && typeof this === "object" ? this : overview, ret, overview);
+		});
+		if (sourceLabel !== "module")
+		{
+			lazyAppDetailsSectionsPatches.push(patch);
+			flog("info", `Lazily patched AppDetailsSections.prototype.GetSections (${sourceLabel})`);
+		}
+		return patch;
+	}
 
 	function getQueryClients(): QueryClientLike[]
 	{
@@ -221,11 +274,13 @@ export default definePlugin(function ()
 				{
 					try
 					{
+						client.setQueryData(["achievements", appid, "schema_v2"], bundle.schema, { updatedAt });
 						client.setQueryData(["achievements", appid, "schema"], bundle.schema, { updatedAt });
 						client.setQueryData(["achievements", appid, "globalpercentages"], bundle.globalPercentages, { updatedAt });
 						if (steamId)
 						{
 							client.setQueryData(["achievements", appid, "user_achievements", steamId], bundle.userAchievements, { updatedAt });
+							client.setQueryData(["achievements", appid, "local_user_achievements", steamId], null, { updatedAt });
 						}
 					} catch (e)
 					{
@@ -278,9 +333,11 @@ export default definePlugin(function ()
 		mount: function (): void
 		{
 			const clients = getQueryClients();
+			const hasUrlStore = typeof (window as any)?.urlStore?.BuildCachedAchievementIconURL === "function";
+			const hasRemotePlayStore = typeof (window as any)?.RemotePlayStore_SteamUI?.BIsStreamingRemotePlayTogetherGame === "function";
 			flog(
 				"info",
-				`Mounted Steam hooks: queryClients=${clients.length}, AppDetailsSections=${!!AppDetailsSections}, Achievements=${!!Achievements}, steamId=${!!getCurrentSteamId()}`
+				`Mounted Steam hooks: queryClients=${clients.length}, AppDetailsSections=${!!AppDetailsSections}, Achievements=${!!Achievements}, urlStore=${hasUrlStore}, remotePlayStore=${hasRemotePlayStore}, steamId=${!!getCurrentSteamId()}`
 			);
 			queryCacheUnsubscribers = clients.map(client =>
 			{
@@ -295,7 +352,13 @@ export default definePlugin(function ()
 						}
 						const appid: number = key[1];
 						const subKey = key[2];
-						if (subKey !== "schema" && subKey !== "globalpercentages" && subKey !== "user_achievements")
+						if (
+							subKey !== "schema_v2" &&
+							subKey !== "schema" &&
+							subKey !== "globalpercentages" &&
+							subKey !== "user_achievements" &&
+							subKey !== "local_user_achievements"
+						)
 						{
 							return;
 						}
@@ -308,10 +371,11 @@ export default definePlugin(function ()
 							return;
 						}
 
-						const querySteamId = subKey === "user_achievements" && typeof key[3] === "string" && key[3] !== "" && key[3] !== "0"
+						const isUserSubKey = subKey === "user_achievements" || subKey === "local_user_achievements";
+						const querySteamId = isUserSubKey && typeof key[3] === "string" && key[3] !== "" && key[3] !== "0"
 							? key[3]
 							: undefined;
-						if (subKey === "user_achievements" && !querySteamId)
+						if (isUserSubKey && !querySteamId)
 						{
 							return;
 						}
@@ -323,11 +387,15 @@ export default definePlugin(function ()
 						const queryState = event?.query?.state;
 						const qData = queryState?.data;
 						const needsData =
-							queryState?.status === "error" ||
-							qData == null ||
-							(subKey === "schema" && !(qData?.groups?.length > 0)) ||
-							(subKey === "globalpercentages" && (!qData?.percentages || Object.keys(qData.percentages).length === 0)) ||
-							(subKey === "user_achievements" && !qData?.groups?.[0]?.is_achievable);
+							subKey === "local_user_achievements"
+								? (queryState?.status === "error" || (qData === undefined && queryState?.status === "pending"))
+								: (
+									queryState?.status === "error" ||
+									qData == null ||
+									((subKey === "schema_v2" || subKey === "schema") && !(qData?.groups?.length > 0)) ||
+									(subKey === "globalpercentages" && (!qData?.percentages || Object.keys(qData.percentages).length === 0)) ||
+									(subKey === "user_achievements" && !qData?.groups?.[0]?.is_achievable)
+								);
 
 						if (!needsData || pendingQuerySyncApps.has(appid))
 						{
@@ -534,6 +602,55 @@ export default definePlugin(function ()
 	mountManager.addPatchMount({
 		patch(): Patch
 		{
+			const urlStore = (window as any)?.urlStore;
+			if (typeof urlStore?.BuildCachedAchievementIconURL !== "function")
+			{
+				return { unpatch() {} } as Patch;
+			}
+			return replacePatch(
+				urlStore,
+				"BuildCachedAchievementIconURL",
+				args =>
+				{
+					const icon = args?.[1];
+					if (typeof icon === "string" && /^https?:\/\//i.test(icon))
+					{
+						return icon;
+					}
+					return callOriginal;
+				}
+			);
+		}
+	});
+
+	mountManager.addPatchMount({
+		patch(): Patch
+		{
+			const remotePlayStore = (window as any)?.RemotePlayStore_SteamUI;
+			if (typeof remotePlayStore?.BIsStreamingRemotePlayTogetherGame !== "function")
+			{
+				return { unpatch() {} } as Patch;
+			}
+			return beforePatch(
+				remotePlayStore,
+				"BIsStreamingRemotePlayTogetherGame",
+				args =>
+				{
+					const runningAppId = typeof args?.[0] === "number" && args[0] > 0
+						? args[0]
+						: ((Router.MainRunningApp as SteamAppOverview | undefined)?.appid ?? 0);
+					if (runningAppId && state.managers.achievementManager.isReady(runningAppId))
+					{
+						setAchievements(runningAppId);
+					}
+				}
+			);
+		}
+	});
+
+	mountManager.addPatchMount({
+		patch(): Patch
+		{
 			if (typeof (Router as any)?.BIsStreamingRemotePlayTogetherGame !== "function")
 			{
 				return { unpatch() {} } as Patch;
@@ -556,37 +673,7 @@ export default definePlugin(function ()
 	mountManager.addPatchMount({
 		patch(): Patch
 		{
-			if (!AppDetailsSections?.prototype)
-			{
-				return { unpatch() {} } as Patch;
-			}
-			return afterPatch(AppDetailsSections.prototype, 'GetSections', function(this: any, args: any[], ret: Set<string>)
-			{
-				const overview: SteamAppOverview = args?.[0] ?? this?.props?.overview;
-				if (overview?.app_type === 1073741824 && ret instanceof Set)
-				{
-					const wantAchievements = Boolean(state.settings.general.game_page);
-					const memo = this && typeof this === "object" ? sectionsMemo.get(this) : undefined;
-					if (memo && memo.source === ret && memo.gamePage === wantAchievements)
-					{
-						return memo.result;
-					}
-					const next = new Set(ret);
-					if (wantAchievements)
-					{
-						next.add("achievements");
-					} else
-					{
-						next.delete("achievements");
-					}
-					if (this && typeof this === "object")
-					{
-						sectionsMemo.set(this, { source: ret, result: next, gamePage: wantAchievements });
-					}
-					return next;
-				}
-				return ret;
-			});
+			return ensureAppDetailsSectionsPatched(AppDetailsSections?.prototype, "module") ?? ({ unpatch() {} } as Patch);
 		}
 	});
 
@@ -637,7 +724,23 @@ export default definePlugin(function ()
 		}
 	});
 
-	mountManager.addMount(patchAppPage(state));
+	mountManager.addMount(patchAppPage({
+		patchSectionsSet,
+		onAppDetailsSectionsDiscovered: (proto) => ensureAppDetailsSectionsPatched(proto, "route"),
+		onAppDetailsViewWrapped: () => flog("info", "Wrapped GamepadUI AppDetails view via /library/app/:appid route patch")
+	}));
+
+	mountManager.addMount({
+		mount(): void {},
+		unMount(): void
+		{
+			while (lazyAppDetailsSectionsPatches.length > 0)
+			{
+				const p = lazyAppDetailsSectionsPatches.pop();
+				try { p?.unpatch(); } catch (_) {}
+			}
+		}
+	});
 
 	mountManager.addMount({
 		mount: async function (): Promise<void>

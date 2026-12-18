@@ -372,7 +372,7 @@ const CustomIdsOverrides: VFC = () => {
 				{tableRows.map((row, idx) => (
 					<Focusable
 						key={row.appId}
-						flow-children="horizontal"
+						flow-children="row"
 						style={{
 							gridTemplateColumns: '75% 25%',
 							padding: '10px 10px 10px 0px',textAlign: 'center',display: 'grid',
