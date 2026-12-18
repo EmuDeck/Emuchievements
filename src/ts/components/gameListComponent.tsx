@@ -278,7 +278,7 @@ export const GameListComponent: VFC = () =>
 				}}
 			>
 				<Focusable
-					flow-children="horizontal"
+					flow-children="row"
 					style={{
 						display: "flex",
 						flexDirection: "row",
